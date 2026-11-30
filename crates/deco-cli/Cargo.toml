@@ -1,0 +1,15 @@
+[package]
+name = "deco-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "deco"
+path = "src/main.rs"
+
+[dependencies]
+deco-core = { path = "../deco-core" }
+anyhow.workspace = true
+clap.workspace = true
+image.workspace = true

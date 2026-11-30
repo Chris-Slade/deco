@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/deco-raw", "crates/deco-core", "crates/deco-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+
+[workspace.dependencies]
+deconvolution = "0.2.1"
+ndarray = "0.17.2"
+image = { version = "0.25.10", default-features = false, features = ["png", "tiff"] }
+libloading = "0.8"
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+rayon = "1"
+rustfft = "6.4"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,14 @@
+[package]
+name = "deco-raw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "LGPL-2.1-or-later"
+description = "C-ABI shim exposing rawler RAW decoding and DNG writing to Deco"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rawler = "0.8.0"
+image = { version = "0.25", default-features = false }
