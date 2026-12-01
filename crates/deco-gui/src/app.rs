@@ -25,6 +25,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::compare;
+use crate::messages::{describe_error, describe_layout, describe_note, elapsed, is_canceled};
 use crate::params::{Param, ParamKey, ParamSpec, fixed, scientific, signed};
 use crate::viewer::{MAX_ZOOM, View, ViewGeometry, paint_line, region_between, render_image};
 
@@ -447,8 +448,8 @@ impl DecoApp {
                             camera = format!("{} {}", info.make, info.model),
                             width = info.width,
                             height = info.height,
-                            layout = info.layout,
-                            elapsed = format!("{:.1?}", started.elapsed())
+                            layout = describe_layout(info.layout),
+                            elapsed = elapsed(started.elapsed())
                         );
                         let name = path
                             .file_name()
@@ -473,7 +474,7 @@ impl DecoApp {
                         Self::replace_image(&mut this.before, None, cx);
                         Self::replace_image(&mut this.after, None, cx);
                     }
-                    Err(err) => this.status = tr!("status.open_failed", error = format!("{err:#}")),
+                    Err(err) => this.status = tr!("status.open_failed", error = describe_error(&err)),
                 }
                 this.job = None;
                 cx.notify();
@@ -570,13 +571,13 @@ impl DecoApp {
                             height = roi.height,
                             kernel_width = kw,
                             kernel_height = kh,
-                            elapsed = format!("{:.2?}", started.elapsed())
+                            elapsed = elapsed(started.elapsed())
                         );
                     }
-                    Err(err) if err.to_string() == "canceled" => {}
+                    Err(err) if is_canceled(&err) => {}
                     Err(err) => {
                         this.previewing = false;
-                        this.status = tr!("status.preview_failed", error = format!("{err:#}"));
+                        this.status = tr!("status.preview_failed", error = describe_error(&err));
                     }
                 }
                 cx.notify();
@@ -633,7 +634,7 @@ impl DecoApp {
                 match result {
                     Ok(estimate) => this.apply_estimate(estimate, window, cx),
                     Err(err) => {
-                        this.status = tr!("status.estimate_failed", error = format!("{err:#}"));
+                        this.status = tr!("status.estimate_failed", error = describe_error(&err));
                         this.estimate_notes.clear();
                     }
                 }
@@ -665,7 +666,7 @@ impl DecoApp {
                     )
                 }
             })
-            .chain(estimate.notes.iter().map(|n| SharedString::from(n.clone())))
+            .chain(estimate.notes.iter().map(describe_note))
             .collect();
         let Some(best) = estimate.best().cloned() else { return };
         self.status = tr!("status.estimated", psf = self.describe_psf(&best));
@@ -768,9 +769,9 @@ impl DecoApp {
                     Ok(path) => tr!(
                         "status.exported",
                         path = path.display(),
-                        elapsed = format!("{:.1?}", started.elapsed())
+                        elapsed = elapsed(started.elapsed())
                     ),
-                    Err(err) => tr!("status.export_failed", error = format!("{err:#}")),
+                    Err(err) => tr!("status.export_failed", error = describe_error(&err)),
                 };
                 this.job = None;
                 this.job_control = None;
@@ -892,8 +893,20 @@ impl DecoApp {
         }
     }
 
-    fn clear_region(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Clears the selection made with the active tool.
+    fn clear_selection(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.drag = None;
+        match self.tool {
+            Tool::Region => self.clear_region(cx),
+            Tool::Edge => {
+                if self.edge.take().is_some() {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn clear_region(&mut self, cx: &mut Context<Self>) {
         self.previewing = false;
         if self.roi.take().is_some() {
             self.preview_task = None;
@@ -1025,7 +1038,7 @@ impl DecoApp {
             .bg(rgb(CANVAS))
             .cursor_crosshair()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::clear_region))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::clear_selection))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

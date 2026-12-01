@@ -57,7 +57,7 @@ tool:
     label:
       en-US: Edge line
     tooltip:
-      en-US: Drag a line across a straight, high-contrast edge (perpendicular to it) for the Fit edge estimate.
+      en-US: Drag a line across a straight, high-contrast edge (perpendicular to it) for the Fit edge estimate. Right-click the image to clear it.
 
 estimate:
   point:
@@ -89,6 +89,21 @@ estimate:
     en-US: "→ %{psf} (residual %{residual})"
   other_candidate:
     en-US: "  %{psf} (residual %{residual})"
+  note:
+    edge_tilt:
+      en-US: The edge is tilted %{degrees}° from the line's perpendicular.
+    blur_near_sample_length:
+      en-US: The blur nearly fills the sampled length; draw a longer edge line.
+    source_levels:
+      en-US: "Background %{background}, noise σ %{noise}, peak %{peak}"
+    source_clipped:
+      en-US: The highlight is clipped, so the measured PSF will be too flat.
+    source_touches_border:
+      en-US: The highlight touches the region border; enlarge the region.
+    spectral_ring:
+      en-US: First dark ring at %{frequency} cycles/px (%{strength}σ deep).
+    motion_stripes:
+      en-US: Stripe spacing of %{spacing} of %{bins} spectrum bins (%{strength}σ deep).
   need_region:
     en-US: drag a region first
   need_edge:
@@ -210,6 +225,8 @@ param:
 unit:
   pixels:
     en-US: px
+  seconds:
+    en-US: "%{value} s"
   degrees:
     en-US: °
   ev:
@@ -246,3 +263,48 @@ status:
     en-US: Canceling…
   not_a_number:
     en-US: "“%{text}” is not a number"
+
+layout:
+  linear_rgb:
+    en-US: linear RGB
+  bayer:
+    en-US: Bayer CFA
+  xtrans:
+    en-US: X-Trans CFA
+
+error:
+  canceled:
+    en-US: Canceled.
+  library:
+    en-US: "The deconvolution library reported an error: %{detail}"
+  psf_too_large:
+    en-US: The PSF (%{width}×%{height} px) is too large for the selected area. Select a larger region or use a smaller PSF.
+  psf:
+    invalid:
+      en-US: "Invalid PSF parameters: %{detail}"
+    kernel_image:
+      en-US: "Cannot read the kernel image %{path}: %{detail}"
+    spec:
+      en-US: "Cannot read the PSF file %{path}: %{detail}"
+  raw:
+    unavailable:
+      en-US: "RAW support is unavailable: %{detail}"
+    invalid_path:
+      en-US: "The file path can't be used: %{path}"
+  estimate:
+    bad_region:
+      en-US: The region is too small or lies outside the image.
+    nothing_above_background:
+      en-US: Nothing in the region stands out from the background. Select a region around a single bright point.
+    empty_kernel:
+      en-US: The measured blur came out empty. Select a region around a single bright point.
+    no_edge_contrast:
+      en-US: The edge line doesn't cross a change in brightness. Draw it across a high-contrast edge.
+    no_spectral_ring:
+      en-US: No defocus ring was found in the region's spectrum. Try a region with more detail.
+    ring_at_limit:
+      en-US: The blur may be %{radius} px or larger, which needs a larger region, or there is no defocus ring.
+    no_motion_stripes:
+      en-US: No motion stripes were found in the region's spectrum. Try a region with more detail.
+    stripes_at_limit:
+      en-US: The motion may be %{length} px or longer, which needs a larger region, or there is no straight-line motion.

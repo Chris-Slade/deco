@@ -10,6 +10,7 @@ macro_rules! tr {
 
 mod app;
 mod compare;
+mod messages;
 mod params;
 mod theme;
 mod viewer;

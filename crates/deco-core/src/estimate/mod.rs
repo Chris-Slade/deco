@@ -19,7 +19,62 @@ pub struct Candidate {
 pub struct Estimate {
     /// Candidates sorted best first.
     pub candidates: Vec<Candidate>,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
+}
+
+/// Supporting observations from an estimator, kept structured so frontends
+/// can word them; `Display` gives an English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Note {
+    /// Angle between the fitted edge and the normal of the drawn line.
+    EdgeTilt { degrees: f32 },
+    /// The fitted blur nearly fills the sampled profile; a longer line is needed.
+    BlurNearSampleLength,
+    /// Levels measured around a point source, in normalized sensor units.
+    SourceLevels { background: f32, noise: f32, peak: f32 },
+    /// The point source is clipped, so the measured PSF is too flat.
+    SourceClipped,
+    /// The point source reaches the region border; the region should be larger.
+    SourceTouchesBorder,
+    /// First dark ring of a defocus spectrum, in cycles per pixel, and how far
+    /// it dips below the spectrum's typical variation.
+    SpectralRing { frequency: f32, strength: f32 },
+    /// Spacing of motion-blur stripes in spectrum bins out of `bins`.
+    MotionStripes { spacing: usize, bins: usize, strength: f32 },
+}
+
+impl std::fmt::Display for Note {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EdgeTilt { degrees } => write!(f, "edge tilt {degrees:.1}° from the drawn normal"),
+            Self::BlurNearSampleLength => f.write_str("blur is close to the sampled length; draw a longer line"),
+            Self::SourceLevels {
+                background,
+                noise,
+                peak,
+            } => {
+                write!(f, "background {background:.4}, noise σ {noise:.4}, peak {peak:.4}")
+            }
+            Self::SourceClipped => f.write_str("source is clipped; the measured PSF will be too flat"),
+            Self::SourceTouchesBorder => f.write_str("source touches the region border; enlarge the region"),
+            Self::SpectralRing { frequency, strength } => {
+                write!(
+                    f,
+                    "first ring at {frequency:.4} cycles/px (dip strength {strength:.1}σ)"
+                )
+            }
+            Self::MotionStripes {
+                spacing,
+                bins,
+                strength,
+            } => {
+                write!(
+                    f,
+                    "stripe spacing {spacing} bins of {bins} (dip strength {strength:.1}σ)"
+                )
+            }
+        }
+    }
 }
 
 impl Estimate {
@@ -27,7 +82,7 @@ impl Estimate {
         self.candidates.first().map(|c| &c.spec)
     }
 
-    pub(crate) fn sorted(mut candidates: Vec<Candidate>, notes: Vec<String>) -> Self {
+    pub(crate) fn sorted(mut candidates: Vec<Candidate>, notes: Vec<Note>) -> Self {
         candidates.sort_by(|a, b| a.residual.total_cmp(&b.residual));
         Self { candidates, notes }
     }
@@ -38,9 +93,53 @@ pub enum EstimateError {
     #[error("region is too small or lies outside the image")]
     BadRegion,
     #[error("no usable signal: {0}")]
-    NoSignal(String),
+    NoSignal(NoSignal),
     #[error(transparent)]
     Library(#[from] deconvolution::Error),
+}
+
+/// Why an estimator found nothing to measure. Kept structured so frontends
+/// can word it; `Display` gives an English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoSignal {
+    /// Nothing in the region rises above the background noise.
+    NothingAboveBackground,
+    /// The measured kernel ended up empty.
+    EmptyKernel,
+    /// The edge line crosses no change in brightness.
+    NoEdgeContrast,
+    NoSpectralRing,
+    /// The ring sits at the lowest trusted frequency: the blur may be at least
+    /// `min_radius` pixels (needing a larger region), or there is no ring.
+    RingAtLowFrequencyLimit {
+        min_radius: f32,
+    },
+    NoMotionStripes,
+    /// The stripes sit at the lowest trusted frequency: the motion may be at
+    /// least `min_length` pixels (needing a larger region), or there is none.
+    StripesAtLowFrequencyLimit {
+        min_length: f32,
+    },
+}
+
+impl std::fmt::Display for NoSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NothingAboveBackground => f.write_str("nothing above the background"),
+            Self::EmptyKernel => f.write_str("empty kernel"),
+            Self::NoEdgeContrast => f.write_str("no contrast across the edge"),
+            Self::NoSpectralRing => f.write_str("no spectral ring found"),
+            Self::RingAtLowFrequencyLimit { min_radius } => write!(
+                f,
+                "ring is at the low-frequency limit; blur radius ≳ {min_radius:.0}px needs a larger region, or there is no defocus ring"
+            ),
+            Self::NoMotionStripes => f.write_str("no motion stripes found"),
+            Self::StripesAtLowFrequencyLimit { min_length } => write!(
+                f,
+                "stripes are at the low-frequency limit; motion ≳ {min_length:.0}px needs a larger region, or there is no linear motion"
+            ),
+        }
+    }
 }
 
 pub(crate) fn bilinear(plane: &ndarray::Array2<f32>, x: f32, y: f32) -> Option<f32> {

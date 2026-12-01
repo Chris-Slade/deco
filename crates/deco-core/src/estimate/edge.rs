@@ -4,7 +4,7 @@
 
 use ndarray::Array2;
 
-use super::{Candidate, Estimate, EstimateError, bilinear};
+use super::{Candidate, Estimate, EstimateError, NoSignal, Note, bilinear};
 use crate::psf_spec::PsfSpec;
 
 /// Oversampling of the ESF relative to the pixel grid.
@@ -146,7 +146,7 @@ pub fn profile(plane: &Array2<f32>, line: &EdgeLine) -> Result<EdgeProfile, Esti
         .collect();
     let area: f32 = lsf.iter().sum::<f32>() * spacing;
     if area <= f32::EPSILON {
-        return Err(EstimateError::NoSignal("no contrast across the edge".into()));
+        return Err(EstimateError::NoSignal(NoSignal::NoEdgeContrast));
     }
     lsf.iter_mut().for_each(|v| *v /= area);
     Ok(EdgeProfile {
@@ -258,9 +258,11 @@ pub fn estimate(plane: &Array2<f32>, line: &EdgeLine) -> Result<(EdgeProfile, Es
         residual(&profile.lsf, &model_curve(|x| disc_lsf(x, r), &xs))
     });
 
-    let mut notes = vec![format!("edge tilt {:.1}° from the drawn normal", profile.tilt_deg)];
+    let mut notes = vec![Note::EdgeTilt {
+        degrees: profile.tilt_deg,
+    }];
     if radius > 0.8 * max_extent {
-        notes.push("blur is close to the sampled length; draw a longer line".into());
+        notes.push(Note::BlurNearSampleLength);
     }
     let estimate = Estimate::sorted(
         vec![

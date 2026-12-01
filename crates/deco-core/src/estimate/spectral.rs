@@ -9,7 +9,7 @@ use ndarray::{Array2, s};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex32;
 
-use super::{Candidate, Estimate, EstimateError};
+use super::{Candidate, Estimate, EstimateError, NoSignal, Note};
 use crate::image::Region;
 use crate::psf_spec::PsfSpec;
 
@@ -119,16 +119,18 @@ pub fn estimate_defocus(plane: &Array2<f32>, region: Region) -> Result<Estimate,
     let n = spectrum.dim().0 as f32;
     let profile = radial_profile(&spectrum);
     let (index, depth) = harmonic_comb(&profile, MIN_INDEX, &[1.0, 1.832, 2.655])
-        .ok_or_else(|| EstimateError::NoSignal("no spectral ring found".into()))?;
+        .ok_or(EstimateError::NoSignal(NoSignal::NoSpectralRing))?;
     if index <= MIN_INDEX + 1 {
-        return Err(EstimateError::NoSignal(format!(
-            "ring is at the low-frequency limit; blur radius ≳ {:.0}px needs a larger region, or there is no defocus ring",
-            BESSEL_J1_FIRST_ZERO / (2.0 * std::f32::consts::PI) * n / (MIN_INDEX + 1) as f32
-        )));
+        return Err(EstimateError::NoSignal(NoSignal::RingAtLowFrequencyLimit {
+            min_radius: BESSEL_J1_FIRST_ZERO / (2.0 * std::f32::consts::PI) * n / (MIN_INDEX + 1) as f32,
+        }));
     }
     let f0 = index as f32 / n;
     let radius = BESSEL_J1_FIRST_ZERO / (2.0 * std::f32::consts::PI * f0);
-    let notes = vec![format!("first ring at {f0:.4} cycles/px (dip strength {depth:.1}σ)")];
+    let notes = vec![Note::SpectralRing {
+        frequency: f0,
+        strength: depth,
+    }];
     Ok(Estimate::sorted(
         vec![Candidate {
             spec: PsfSpec::Defocus { radius },
@@ -198,16 +200,19 @@ pub fn estimate_motion(plane: &Array2<f32>, region: Region) -> Result<Estimate, 
         .map(|i| 0.5 * (profile[center + i] + profile[center - i]))
         .collect();
     let (index, depth) = harmonic_comb(&one_sided, MIN_INDEX, &[1.0, 2.0, 3.0])
-        .ok_or_else(|| EstimateError::NoSignal("no motion stripes found".into()))?;
+        .ok_or(EstimateError::NoSignal(NoSignal::NoMotionStripes))?;
     if index <= MIN_INDEX + 1 {
-        return Err(EstimateError::NoSignal(format!(
-            "stripes are at the low-frequency limit; motion ≳ {:.0}px needs a larger region, or there is no linear motion",
-            n as f32 / (MIN_INDEX + 1) as f32
-        )));
+        return Err(EstimateError::NoSignal(NoSignal::StripesAtLowFrequencyLimit {
+            min_length: n as f32 / (MIN_INDEX + 1) as f32,
+        }));
     }
     let length = n as f32 / index as f32;
     let angle_deg = angle.rem_euclid(180.0);
-    let notes = vec![format!("stripe spacing {index} bins of {n} (dip strength {depth:.1}σ)")];
+    let notes = vec![Note::MotionStripes {
+        spacing: index,
+        bins: n,
+        strength: depth,
+    }];
     Ok(Estimate::sorted(
         vec![Candidate {
             spec: PsfSpec::Motion { length, angle_deg },

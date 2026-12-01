@@ -4,7 +4,7 @@
 use deconvolution::Kernel2D;
 use ndarray::{Array2, s};
 
-use super::{Candidate, Estimate, EstimateError, bilinear, median};
+use super::{Candidate, Estimate, EstimateError, NoSignal, Note, bilinear, median};
 use crate::image::Region;
 use crate::psf_spec::PsfSpec;
 
@@ -175,7 +175,7 @@ pub fn measure(
         let d = v - background;
         if d > floor { d } else { 0.0 }
     });
-    let first = moments(&signal).ok_or_else(|| EstimateError::NoSignal("nothing above the background".into()))?;
+    let first = moments(&signal).ok_or(EstimateError::NoSignal(NoSignal::NothingAboveBackground))?;
 
     let side = (region.width.min(region.height) | 1).max(5);
     let half = (side / 2) as f32;
@@ -191,14 +191,15 @@ pub fn measure(
         })
     };
     let kernel = Kernel2D::new(kernel)?.normalized()?;
-    let measured = moments(kernel.as_array()).ok_or_else(|| EstimateError::NoSignal("empty kernel".into()))?;
+    let measured = moments(kernel.as_array()).ok_or(EstimateError::NoSignal(NoSignal::EmptyKernel))?;
 
-    let mut notes = vec![format!(
-        "background {background:.4}, noise σ {noise:.4}, peak {:.4}",
-        patch.iter().copied().fold(f32::MIN, f32::max)
-    )];
+    let mut notes = vec![Note::SourceLevels {
+        background,
+        noise,
+        peak: patch.iter().copied().fold(f32::MIN, f32::max),
+    }];
     if patch.iter().any(|&v| v >= 0.98) {
-        notes.push("source is clipped; the measured PSF will be too flat".into());
+        notes.push(Note::SourceClipped);
     }
     let edge_energy: f32 = {
         let k = kernel.as_array();
@@ -209,7 +210,7 @@ pub fn measure(
             .sum()
     };
     if edge_energy > 0.02 {
-        notes.push("source touches the region border; enlarge the region".into());
+        notes.push(Note::SourceTouchesBorder);
     }
 
     let candidates = vec![
