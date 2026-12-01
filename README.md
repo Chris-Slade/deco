@@ -1,6 +1,6 @@
 # Deco - A CLI and Native GUI for Image Deconvolution
 
-The goal of this project is to provide GUI and CLI frontends for the [deconvolution](https://github.com/pbkx/deconvolution) Rust library.
+The goal of this project is to provide GUI and CLI frontends for the [deconvolution](https://github.com/pbkx/deconvolution) Rust library, which provides various methods for restoring blurry images. The GUI currently supports Wiener, Richardson-Lucy, and RL-TV, with more to follow.
 
 ![Deco Screenshot](screenshots/defocus.png)
 
