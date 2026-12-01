@@ -123,11 +123,6 @@ solver:
       en-US: Wiener
     tooltip:
       en-US: Fast frequency-domain restoration that works with any PSF size. Raise the noise-to-signal ratio to trade sharpness for less ringing and noise.
-  auto_wiener:
-    label:
-      en-US: Auto Wiener
-    tooltip:
-      en-US: Wiener restoration that chooses its own noise-to-signal ratio.
   richardson_lucy:
     label:
       en-US: Richardson-Lucy
@@ -177,6 +172,11 @@ param:
   nsr:
     label:
       en-US: Noise-to-signal
+    auto:
+      label:
+        en-US: Auto
+      tooltip:
+        en-US: Let Wiener estimate the noise-to-signal ratio from the image. The slider then shows the estimated value.
     tooltip:
       en-US: How much noise Wiener should assume. Lower is sharper but noisier and rings more; higher is smoother.
   iterations:

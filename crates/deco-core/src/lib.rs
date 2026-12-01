@@ -8,5 +8,5 @@ pub mod psf_spec;
 pub mod solve;
 
 pub use crate::psf_spec::PsfSpec;
-pub use crate::solve::{Algorithm, Control, SolveOptions, deconvolve, deconvolve_region, estimated_seconds};
+pub use crate::solve::{Algorithm, Control, Solution, SolveOptions, deconvolve, deconvolve_region, estimated_seconds};
 pub mod estimate;

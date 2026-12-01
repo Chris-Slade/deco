@@ -106,9 +106,13 @@ impl Param {
     }
 
     /// Slider with a label and text field; double-clicking the slider resets it.
+    /// `leading` sits just left of the text field. A disabled row still shows
+    /// its value but ignores edits and resets.
     pub fn render(
         &self,
         key: ParamKey,
+        disabled: bool,
+        leading: Option<AnyElement>,
         on_reset: impl Fn(ParamKey, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let on_reset = std::rc::Rc::new(on_reset);
@@ -132,19 +136,25 @@ impl Param {
                             })
                             .child(title),
                     )
-                    .child(div().w(px(96.)).child(Input::new(&self.input).small())),
+                    .child(
+                        h_flex().gap_2().items_center().children(leading).child(
+                            div()
+                                .w(px(96.))
+                                .child(Input::new(&self.input).small().disabled(disabled)),
+                        ),
+                    ),
             )
             .child(
                 div()
                     .capture_any_mouse_up(move |event: &MouseUpEvent, window, cx| {
-                        if event.button == MouseButton::Left && event.click_count == 2 {
+                        if !disabled && event.button == MouseButton::Left && event.click_count == 2 {
                             // Deferred so the reset lands after the slider has
                             // handled the click that moved its thumb.
                             let on_reset = on_reset.clone();
                             window.defer(cx, move |window, cx| on_reset(key, window, cx));
                         }
                     })
-                    .child(Slider::new(&self.slider)),
+                    .child(Slider::new(&self.slider).disabled(disabled)),
             )
     }
 }

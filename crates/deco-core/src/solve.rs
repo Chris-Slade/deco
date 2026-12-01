@@ -126,18 +126,26 @@ impl Control {
     }
 }
 
+/// Restored plane plus the noise-to-signal ratio the solver settled on, when
+/// it estimates one.
+type PlaneSolution = (Array2<f32>, Option<f32>);
+
 fn solve_plane(
     plane: &Array2<f32>,
     kernel: &Kernel2D,
     algorithm: &Algorithm,
     weights: Option<Array2<f32>>,
-) -> Result<Array2<f32>, SolveError> {
+) -> Result<PlaneSolution, SolveError> {
     let psf = kernel.as_array();
-    Ok(match algorithm {
+    if let Algorithm::UnsupervisedWiener = algorithm {
+        let (out, report) = known_psf::unsupervised_wiener_with(plane, psf, &UnsupervisedWiener::new())?;
+        return Ok((out, report.estimated_nsr));
+    }
+    let out = match algorithm {
         Algorithm::Wiener { nsr } => {
             known_psf::wiener_with(plane, psf, &Wiener::new().nsr(*nsr).boundary(Boundary::Reflect))?
         }
-        Algorithm::UnsupervisedWiener => known_psf::unsupervised_wiener_with(plane, psf, &UnsupervisedWiener::new())?.0,
+        Algorithm::UnsupervisedWiener => unreachable!("handled above"),
         Algorithm::RichardsonLucy { iterations, damping } => {
             let mut config = RichardsonLucy::new()
                 .iterations(*iterations)
@@ -173,7 +181,17 @@ fn solve_plane(
                 .collect_history(false);
             known_psf::tikhonov_miller_with(plane, psf, &config)?.0
         }
-    })
+    };
+    Ok((out, None))
+}
+
+/// Result of a deconvolution run.
+#[derive(Debug, Clone)]
+pub struct Solution {
+    pub image: LinearImage,
+    /// Mean noise-to-signal ratio estimated across tiles and channels, for
+    /// solvers that choose their own regularization.
+    pub estimated_nsr: Option<f32>,
 }
 
 /// Same blend as `deconvolution::preprocess::edgetaper` (sin² ramp over the PSF
@@ -268,7 +286,7 @@ pub fn deconvolve(
     kernel: &Kernel2D,
     options: &SolveOptions,
     control: &Control,
-) -> Result<LinearImage, SolveError> {
+) -> Result<Solution, SolveError> {
     let (height, width) = image.dim();
     let (kh, kw) = kernel.dims();
     if kh >= height || kw >= width {
@@ -287,7 +305,7 @@ pub fn deconvolve(
     control.done.store(0, Ordering::Relaxed);
 
     let jobs: Vec<(usize, &Tile)> = (0..3).flat_map(|c| tiles.iter().map(move |t| (c, t))).collect();
-    let results: Vec<(usize, &Tile, Array2<f32>)> = jobs
+    let results: Vec<(usize, &Tile, PlaneSolution)> = jobs
         .par_iter()
         .map(|&(c, tile)| {
             if control.is_canceled() {
@@ -311,9 +329,12 @@ pub fn deconvolve(
         })
         .collect::<Result<_, SolveError>>()?;
 
+    let estimates: Vec<f32> = results.iter().filter_map(|(_, _, (_, nsr))| *nsr).collect();
+    let estimated_nsr = (!estimates.is_empty()).then(|| estimates.iter().sum::<f32>() / estimates.len() as f32);
+
     let mut acc: [Array2<f32>; 3] = std::array::from_fn(|_| Array2::zeros((height, width)));
     let mut norm = Array2::<f32>::zeros((height, width));
-    for (c, tile, out) in results {
+    for (c, tile, (out, _)) in results {
         let (p, b) = (tile.padded, tile.blend);
         let lead_x = if b.x == 0 { 0 } else { band.min(b.width) };
         let trail_x = if b.x + b.width == width { 0 } else { band.min(b.width) };
@@ -344,10 +365,13 @@ pub fn deconvolve(
             .for_each(|v, &n| *v /= n.max(f32::MIN_POSITIVE));
     }
 
-    Ok(LinearImage {
-        planes: acc,
-        color: image.color.clone(),
-        orientation: image.orientation,
+    Ok(Solution {
+        image: LinearImage {
+            planes: acc,
+            color: image.color.clone(),
+            orientation: image.orientation,
+        },
+        estimated_nsr,
     })
 }
 
@@ -360,16 +384,19 @@ pub fn deconvolve_region(
     kernel: &Kernel2D,
     options: &SolveOptions,
     control: &Control,
-) -> Result<LinearImage, SolveError> {
+) -> Result<Solution, SolveError> {
     let (h, w) = image.dim();
     let (kh, kw) = kernel.dims();
     let context = region.expanded(2 * kh.max(kw), h, w);
-    let restored = deconvolve(&image.crop(context), kernel, options, control)?;
-    Ok(restored.crop(Region {
-        x: region.x - context.x,
-        y: region.y - context.y,
-        ..region
-    }))
+    let solution = deconvolve(&image.crop(context), kernel, options, control)?;
+    Ok(Solution {
+        image: solution.image.crop(Region {
+            x: region.x - context.x,
+            y: region.y - context.y,
+            ..region
+        }),
+        estimated_nsr: solution.estimated_nsr,
+    })
 }
 
 /// Rough wall-clock estimate in seconds for spatially convolving solvers, which
@@ -421,10 +448,42 @@ mod tests {
             tile: 128,
             saturation: None,
         };
-        let restored = deconvolve(&image, &kernel, &options, &Control::default()).unwrap();
+        let restored = deconvolve(&image, &kernel, &options, &Control::default())
+            .unwrap()
+            .image;
         let before = rmse(&blurred, &sharp, 12);
         let after = rmse(&restored.planes[1], &sharp, 12);
         assert!(after < 0.75 * before, "before {before}, after {after}");
+    }
+
+    #[test]
+    fn unsupervised_wiener_reports_its_noise_estimate() {
+        let kernel = PsfSpec::Gaussian { sigma: 1.5 }.kernel().unwrap();
+        let blurred = blur(&test_pattern(96, 96), &kernel).unwrap();
+        let image = LinearImage {
+            planes: std::array::from_fn(|_| blurred.clone()),
+            color: CameraColor::default(),
+            orientation: Default::default(),
+        };
+        let auto = SolveOptions {
+            algorithm: Algorithm::UnsupervisedWiener,
+            ..SolveOptions::default()
+        };
+        let nsr = deconvolve(&image, &kernel, &auto, &Control::default())
+            .unwrap()
+            .estimated_nsr;
+        assert!(nsr.is_some_and(|v| v.is_finite() && v > 0.0), "{nsr:?}");
+
+        let fixed = SolveOptions {
+            algorithm: Algorithm::Wiener { nsr: 1e-2 },
+            ..SolveOptions::default()
+        };
+        assert_eq!(
+            deconvolve(&image, &kernel, &fixed, &Control::default())
+                .unwrap()
+                .estimated_nsr,
+            None
+        );
     }
 
     #[test]

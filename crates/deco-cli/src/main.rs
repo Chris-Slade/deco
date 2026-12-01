@@ -340,11 +340,15 @@ fn apply(args: ApplyArgs) -> Result<()> {
     };
     let control = Control::default();
     let started = Instant::now();
-    let result = run_with_progress("deconvolving", &control, || match region {
+    let solution = run_with_progress("deconvolving", &control, || match region {
         Some(region) => deconvolve_region(&image, region, &kernel, &options, &control),
         None => deconvolve(&image, &kernel, &options, &control),
     })?;
     eprintln!("deconvolved in {:.2?}", started.elapsed());
+    if let Some(nsr) = solution.estimated_nsr {
+        eprintln!("estimated noise-to-signal ratio: {nsr:.3e}");
+    }
+    let result = solution.image;
 
     if let Some(preview) = &args.preview {
         let options = RenderOptions {

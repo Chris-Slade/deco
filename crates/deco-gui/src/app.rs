@@ -13,6 +13,7 @@ use deco_core::{
     deconvolve_region, estimated_seconds,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -49,7 +50,6 @@ enum Model {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Solver {
     Wiener,
-    UnsupervisedWiener,
     RichardsonLucy,
     RichardsonLucyTv,
 }
@@ -123,6 +123,10 @@ pub struct DecoApp {
     split: f32,
     split_dragging: bool,
     previewing: bool,
+    /// Let Wiener estimate its own noise-to-signal ratio.
+    auto_nsr: bool,
+    /// Estimated ratio from the last auto-Wiener preview, shown on the next render.
+    pending_nsr: Option<f32>,
     compare_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     preview_task: Option<Task<()>>,
     preview_control: Option<Arc<Control>>,
@@ -254,6 +258,8 @@ impl DecoApp {
             split: 0.5,
             split_dragging: false,
             previewing: false,
+            auto_nsr: false,
+            pending_nsr: None,
             compare_bounds: Rc::new(Cell::new(None)),
             preview_task: None,
             preview_control: None,
@@ -333,8 +339,8 @@ impl DecoApp {
         let nsr = self.value(ParamKey::Nsr, cx);
         let iterations = self.value(ParamKey::Iterations, cx).round().max(1.0) as usize;
         match self.solver {
+            Solver::Wiener if self.auto_nsr => Algorithm::UnsupervisedWiener,
             Solver::Wiener => Algorithm::Wiener { nsr },
-            Solver::UnsupervisedWiener => Algorithm::UnsupervisedWiener,
             Solver::RichardsonLucy => Algorithm::RichardsonLucy {
                 iterations,
                 damping: None,
@@ -496,17 +502,20 @@ impl DecoApp {
                         algorithm,
                         ..SolveOptions::default()
                     };
-                    let restored = deconvolve_region(&image, roi, &kernel, &options, &control)?;
-                    let linear = Arc::new((image.crop(roi), restored));
+                    let solution = deconvolve_region(&image, roi, &kernel, &options, &control)?;
+                    let linear = Arc::new((image.crop(roi), solution.image));
                     let before = render_srgb(&linear.0, &render);
                     let after = render_srgb(&linear.1, &render);
-                    anyhow::Ok((linear, before, after, kernel.dims()))
+                    anyhow::Ok((linear, before, after, kernel.dims(), solution.estimated_nsr))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((linear, before, after, (kh, kw))) => {
+                    Ok((linear, before, after, (kh, kw), estimated_nsr)) => {
                         this.previewing = false;
+                        if this.auto_nsr && estimated_nsr.is_some() {
+                            this.pending_nsr = estimated_nsr;
+                        }
                         this.preview_linear = Some(linear);
                         Self::replace_image(&mut this.before, Some(render_image(&before)), cx);
                         Self::replace_image(&mut this.after, Some(render_image(&after)), cx);
@@ -672,7 +681,7 @@ impl DecoApp {
                     algorithm,
                     ..SolveOptions::default()
                 };
-                let restored = deconvolve(&image, &kernel, &options, &work_control)?;
+                let restored = deconvolve(&image, &kernel, &options, &work_control)?.image;
                 let preview = render_srgb(
                     &restored,
                     &RenderOptions {
@@ -897,10 +906,22 @@ impl DecoApp {
     }
 
     fn param_row(&self, key: ParamKey, cx: &mut Context<Self>) -> impl IntoElement {
+        self.param_row_with(key, false, None, cx)
+    }
+
+    fn param_row_with(
+        &self,
+        key: ParamKey,
+        disabled: bool,
+        leading: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let entity = cx.entity().downgrade();
-        self.params.get(key).render(key, move |key, window, cx| {
-            let _ = entity.update(cx, |this, cx| this.reset_param(key, window, cx));
-        })
+        self.params
+            .get(key)
+            .render(key, disabled, leading, move |key, window, cx| {
+                let _ = entity.update(cx, |this, cx| this.reset_param(key, window, cx));
+            })
     }
 
     fn toggle<T: PartialEq + Copy + 'static>(
@@ -1031,13 +1052,12 @@ impl DecoApp {
                     ),
             )
             .child(
-                Button::new("radial")
+                Checkbox::new("radial")
                     .label(tr!("estimate.radial.label"))
                     .tooltip(tr!("estimate.radial.tooltip"))
-                    .compact()
-                    .when(self.radial, |b| b.primary())
-                    .on_click(cx.listener(|t, _, _, cx| {
-                        t.radial = !t.radial;
+                    .checked(self.radial)
+                    .on_change(cx.listener(|t, checked: &bool, _, cx| {
+                        t.radial = *checked;
                         cx.notify();
                     })),
             )
@@ -1128,15 +1148,6 @@ impl DecoApp {
                         |t, v| t.solver = v,
                     ))
                     .child(Self::toggle(
-                        "s-uwiener",
-                        tr!("solver.auto_wiener.label"),
-                        tr!("solver.auto_wiener.tooltip"),
-                        self.solver,
-                        Solver::UnsupervisedWiener,
-                        cx,
-                        |t, v| t.solver = v,
-                    ))
-                    .child(Self::toggle(
                         "s-rl",
                         tr!("solver.richardson_lucy.label"),
                         tr!("solver.richardson_lucy.tooltip"),
@@ -1156,7 +1167,16 @@ impl DecoApp {
                     )),
             )
             .when(self.solver == Solver::Wiener, |sec| {
-                sec.child(self.param_row(ParamKey::Nsr, cx))
+                let auto = Checkbox::new("nsr-auto")
+                    .label(tr!("param.nsr.auto.label"))
+                    .tooltip(tr!("param.nsr.auto.tooltip"))
+                    .checked(self.auto_nsr)
+                    .on_change(cx.listener(|t, checked: &bool, _, cx| {
+                        t.auto_nsr = *checked;
+                        t.on_parameters_changed(cx);
+                    }))
+                    .into_any_element();
+                sec.child(self.param_row_with(ParamKey::Nsr, self.auto_nsr, Some(auto), cx))
             })
             .when(
                 matches!(self.solver, Solver::RichardsonLucy | Solver::RichardsonLucyTv),
@@ -1323,7 +1343,10 @@ fn estimate(
 }
 
 impl Render for DecoApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(nsr) = self.pending_nsr.take() {
+            self.params.get(ParamKey::Nsr).set(nsr, window, cx);
+        }
         let status = self.status.clone();
         let theme = cx.theme();
         let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
