@@ -1,0 +1,51 @@
+# License policy, checked with `cargo deny check licenses bans`.
+
+[licenses]
+# Permissive licenses allowed anywhere in the dependency graph.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+# Copyleft licenses are allowed only for the crates named here; any new
+# copyleft dependency fails the check until it is reviewed and listed.
+exceptions = [
+    # The RAW backend is LGPL and is only ever linked into the separately
+    # loaded deco-raw library (see the rawler ban below).
+    { allow = ["LGPL-2.1-only"], crate = "rawler" },
+    # File-level copyleft (MPL-2.0), used unmodified.
+    { allow = ["MPL-2.0"], crate = "cbindgen" },
+    { allow = ["MPL-2.0"], crate = "dwrote" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+]
+
+# rawler declares the deprecated SPDX identifier "LGPL-2.1".
+[[licenses.clarify]]
+crate = "rawler"
+expression = "LGPL-2.1-only"
+license-files = []
+
+[licenses.private]
+# Deco's own crates are unpublished; the main crates have no license yet and
+# deco-raw is LGPL-2.1-or-later.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+deny = [
+    # Only the deco-raw dynamic library may link rawler, so the LGPL code
+    # stays in a separately replaceable library.
+    { crate = "rawler", wrappers = ["deco-raw"] },
+]

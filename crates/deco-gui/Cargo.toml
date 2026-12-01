@@ -3,6 +3,7 @@ name = "deco-gui"
 version.workspace = true
 edition.workspace = true
 rust-version = "1.100"
+publish = false
 
 [[bin]]
 name = "deco-gui"

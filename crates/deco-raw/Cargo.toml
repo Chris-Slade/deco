@@ -3,6 +3,7 @@ name = "deco-raw"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+publish = false
 license = "LGPL-2.1-or-later"
 description = "C-ABI shim exposing rawler RAW decoding and DNG writing to Deco"
 

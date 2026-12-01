@@ -15,3 +15,17 @@ Then run
     cargo packager --release
 
 to create a release bundle.
+
+# Dependency Checks
+
+[cargo-deny](https://crates.io/crates/cargo-deny) is used to enforce dependency requirements.
+
+Install with
+
+    cargo install cargo-deny --locked
+
+Then run
+
+    cargo deny check licenses bans
+
+to check dependencies.
