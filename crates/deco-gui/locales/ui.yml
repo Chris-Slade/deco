@@ -1,0 +1,235 @@
+_version: 2
+
+window:
+  title:
+    en-US: Deco
+
+dialog:
+  open_prompt:
+    en-US: Open
+
+viewer:
+  empty:
+    en-US: No image loaded
+
+section:
+  file:
+    en-US: FILE
+  select:
+    en-US: SELECT
+  estimate:
+    en-US: ESTIMATE PSF
+  psf:
+    en-US: PSF
+  solver:
+    en-US: SOLVER
+  preview:
+    en-US: PREVIEW
+
+file:
+  open:
+    label:
+      en-US: Open…
+    tooltip:
+      en-US: Open a RAW file (ARW, CR3, NEF, DNG, …). The format is detected from the file's contents.
+  export:
+    label:
+      en-US: Export DNG…
+    tooltip:
+      en-US: Deconvolve the whole image with the current PSF and solver and save it as a linear DNG, ready for your raw developer.
+  cancel:
+    label:
+      en-US: Cancel
+    tooltip:
+      en-US: Stop the export in progress.
+
+tool:
+  region:
+    label:
+      en-US: Region
+    tooltip:
+      en-US: Drag on the image to pick the area used for the live preview and for the highlight and spectral estimates.
+  edge:
+    label:
+      en-US: Edge line
+    tooltip:
+      en-US: Drag a line across a straight, high-contrast edge (perpendicular to it) for the Fit edge estimate.
+
+estimate:
+  point:
+    label:
+      en-US: Measure highlight
+    tooltip:
+      en-US: Measure the blur directly from one isolated bright point inside the region, such as a star, a specular highlight or its bokeh disc. Most accurate when the point is small, unclipped, and alone on a plain background.
+  edge:
+    label:
+      en-US: Fit edge
+    tooltip:
+      en-US: Fit Gaussian and defocus-disc models to the blur across the edge line, and pick whichever matches better.
+  spectral_defocus:
+    label:
+      en-US: Spectral defocus
+    tooltip:
+      en-US: Estimate the defocus disc radius from the dark rings it leaves in the region's frequency spectrum. Needs a detailed region; works best for radii up to about a tenth of the region size.
+  spectral_motion:
+    label:
+      en-US: Spectral motion
+    tooltip:
+      en-US: Estimate the length and direction of straight-line motion blur from the stripes it leaves in the region's frequency spectrum. Doesn't handle curved or shaky motion.
+  radial:
+    label:
+      en-US: Radially average measured highlights
+    tooltip:
+      en-US: Average the measured highlight around its center. This reduces noise and ignores overlapping neighbors, but only suits symmetric blur like defocus. Turn it off for motion or other lopsided blur.
+  best_candidate:
+    en-US: "→ %{psf} (residual %{residual})"
+  other_candidate:
+    en-US: "  %{psf} (residual %{residual})"
+  need_region:
+    en-US: drag a region first
+  need_edge:
+    en-US: draw an edge line first
+  edge_outside:
+    en-US: the edge line is outside the image
+
+psf:
+  defocus:
+    label:
+      en-US: Defocus
+    tooltip:
+      en-US: "Out-of-focus blur: a uniform disc."
+  gaussian:
+    label:
+      en-US: Gaussian
+    tooltip:
+      en-US: Soft, bell-shaped blur, typical of mild softness, diffraction or an anti-aliasing filter.
+  motion:
+    label:
+      en-US: Motion
+    tooltip:
+      en-US: Straight-line motion blur from camera or subject movement.
+  measured:
+    label:
+      en-US: Measured
+    tooltip:
+      en-US: The blur shape measured from a highlight, used as is.
+  thumbnail:
+    tooltip:
+      en-US: The current blur kernel, scaled so its brightest point is white.
+
+solver:
+  wiener:
+    label:
+      en-US: Wiener
+    tooltip:
+      en-US: Fast frequency-domain restoration that works with any PSF size. Raise the noise-to-signal ratio to trade sharpness for less ringing and noise.
+  auto_wiener:
+    label:
+      en-US: Auto Wiener
+    tooltip:
+      en-US: Wiener restoration that chooses its own noise-to-signal ratio.
+  richardson_lucy:
+    label:
+      en-US: Richardson-Lucy
+    tooltip:
+      en-US: Iterative restoration that keeps values positive and often rings less around highlights. Slow with large PSFs.
+  richardson_lucy_tv:
+    label:
+      en-US: RL-TV
+    tooltip:
+      en-US: Richardson-Lucy with extra smoothing that suppresses noise while keeping edges. Slow with large PSFs.
+  spatial_warning:
+    en-US: "This solver convolves spatially: ~%{seconds}s for this region"
+
+preview:
+  after:
+    label:
+      en-US: After
+    tooltip:
+      en-US: Show the region after deconvolution.
+  before:
+    label:
+      en-US: Before
+    tooltip:
+      en-US: Show the region as captured, for comparison.
+  empty:
+    en-US: Drag a region on the image
+
+param:
+  reset_hint:
+    en-US: Double-click the slider to reset.
+  radius:
+    label:
+      en-US: Disc radius
+    tooltip:
+      en-US: Radius of the defocus disc in sensor pixels. This is half the diameter of a bokeh ball.
+  sigma:
+    label:
+      en-US: Sigma
+    tooltip:
+      en-US: Width of the Gaussian blur in sensor pixels.
+  length:
+    label:
+      en-US: Length
+    tooltip:
+      en-US: Length of the motion streak in sensor pixels.
+  angle:
+    label:
+      en-US: Angle
+    tooltip:
+      en-US: Direction of the motion, in degrees clockwise from horizontal on the unrotated sensor image. 0° and 180° are the same.
+  nsr:
+    label:
+      en-US: Noise-to-signal
+    tooltip:
+      en-US: How much noise Wiener should assume. Lower is sharper but noisier and rings more; higher is smoother.
+  iterations:
+    label:
+      en-US: Iterations
+    tooltip:
+      en-US: Number of Richardson-Lucy passes. More passes sharpen further but also amplify noise.
+  exposure:
+    label:
+      en-US: Preview exposure
+    tooltip:
+      en-US: Brighten or darken the on-screen previews. Display only; the exported DNG is unaffected.
+
+unit:
+  pixels:
+    en-US: px
+  degrees:
+    en-US: °
+  ev:
+    en-US: EV
+
+status:
+  start:
+    en-US: Open a RAW or DNG file to begin.
+  loading:
+    en-US: Loading %{path}…
+  loaded:
+    en-US: "%{camera} · %{width}×%{height} · %{layout} · loaded in %{elapsed}"
+  open_failed:
+    en-US: "Could not open file: %{error}"
+  previewing:
+    en-US: Deconvolving preview…
+  preview_done:
+    en-US: Preview %{width}×%{height} with a %{kernel_width}×%{kernel_height} PSF in %{elapsed}
+  preview_failed:
+    en-US: "Preview failed: %{error}"
+  estimating:
+    en-US: Estimating…
+  estimated:
+    en-US: Estimated %{psf}
+  estimate_failed:
+    en-US: "Estimate failed: %{error}"
+  exporting:
+    en-US: Exporting… %{percent}%
+  exported:
+    en-US: Wrote %{path} in %{elapsed}
+  export_failed:
+    en-US: "Export failed: %{error}"
+  canceling:
+    en-US: Canceling…
+  not_a_number:
+    en-US: "“%{text}” is not a number"

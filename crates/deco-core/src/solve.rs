@@ -3,7 +3,7 @@
 //! The library processes a whole array at once with no progress or cancellation
 //! hooks, so large images are split into overlapping tiles. Each tile carries a
 //! halo wider than the PSF so its core is unaffected by the tile boundary, and
-//! neighbouring tiles are feathered together across part of that halo.
+//! neighboring tiles are feathered together across part of that halo.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -23,8 +23,8 @@ use crate::image::{LinearImage, Region};
 pub enum SolveError {
     #[error("deconvolution failed: {0}")]
     Solver(#[from] deconvolution::Error),
-    #[error("cancelled")]
-    Cancelled,
+    #[error("canceled")]
+    Canceled,
     #[error("PSF ({0}x{1}) is too large for the image")]
     PsfTooLarge(usize, usize),
 }
@@ -112,7 +112,7 @@ impl Control {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
-    pub fn is_cancelled(&self) -> bool {
+    pub fn is_canceled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 
@@ -290,8 +290,8 @@ pub fn deconvolve(
     let results: Vec<(usize, &Tile, Array2<f32>)> = jobs
         .par_iter()
         .map(|&(c, tile)| {
-            if control.is_cancelled() {
-                return Err(SolveError::Cancelled);
+            if control.is_canceled() {
+                return Err(SolveError::Canceled);
             }
             let p = tile.padded;
             let window = s![p.y..p.y + p.height, p.x..p.x + p.width];
@@ -446,6 +446,6 @@ mod tests {
         let control = Control::default();
         control.cancel();
         let result = deconvolve(&image, &kernel, &SolveOptions::default(), &control);
-        assert!(matches!(result, Err(SolveError::Cancelled)));
+        assert!(matches!(result, Err(SolveError::Canceled)));
     }
 }

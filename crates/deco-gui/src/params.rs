@@ -2,6 +2,7 @@
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::slider::{Slider, SliderState, ValueMapping};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -19,8 +20,10 @@ pub enum ParamKey {
 pub struct Param {
     pub slider: Entity<SliderState>,
     pub input: Entity<InputState>,
+    /// Locale keys for the label, unit and tooltip text.
     pub label: &'static str,
-    pub unit: &'static str,
+    pub unit: Option<&'static str>,
+    pub tooltip: &'static str,
     pub default: f32,
     pub min: f32,
     pub max: f32,
@@ -28,8 +31,10 @@ pub struct Param {
 }
 
 pub struct ParamSpec {
+    /// Locale keys for the label, unit and tooltip text.
     pub label: &'static str,
-    pub unit: &'static str,
+    pub unit: Option<&'static str>,
+    pub tooltip: &'static str,
     pub min: f32,
     pub max: f32,
     pub step: f32,
@@ -56,6 +61,7 @@ impl Param {
             input,
             label: spec.label,
             unit: spec.unit,
+            tooltip: spec.tooltip,
             default: spec.default,
             min: spec.min,
             max: spec.max,
@@ -73,8 +79,9 @@ impl Param {
 
     /// Parses user text, accepting plain numbers and scientific notation.
     pub fn parse(&self, text: &str) -> Option<f32> {
+        let unit = self.unit.map(|key| tr!(key)).unwrap_or_default();
         text.trim()
-            .trim_end_matches(self.unit)
+            .trim_end_matches(unit.as_ref())
             .trim()
             .parse::<f32>()
             .ok()
@@ -105,10 +112,9 @@ impl Param {
         on_reset: impl Fn(ParamKey, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let on_reset = std::rc::Rc::new(on_reset);
-        let title = if self.unit.is_empty() {
-            self.label.to_string()
-        } else {
-            format!("{} ({})", self.label, self.unit)
+        let title = match self.unit {
+            Some(unit) => format!("{} ({})", tr!(self.label), tr!(unit)),
+            None => tr!(self.label).to_string(),
         };
         v_flex()
             .gap_1()
@@ -117,7 +123,15 @@ impl Param {
                     .justify_between()
                     .items_center()
                     .text_sm()
-                    .child(title)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("param-label-{key:?}")))
+                            .tooltip({
+                                let text = format!("{}\n{}", tr!(self.tooltip), tr!("param.reset_hint"));
+                                move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                            })
+                            .child(title),
+                    )
                     .child(div().w(px(96.)).child(Input::new(&self.input).small())),
             )
             .child(

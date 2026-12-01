@@ -1404,6 +1404,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "ndarray",
+ "rust-i18n",
  "serde_json",
 ]
 

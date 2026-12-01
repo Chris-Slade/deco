@@ -79,12 +79,12 @@ fn moments(kernel: &Array2<f32>) -> Option<PointMoments> {
     })
 }
 
-/// Median of `signal` over angle at each radius around `centre`, which ignores
-/// overlapping neighbours that cover only part of the circle.
-fn radial_median_profile(signal: &Array2<f32>, centre: (f32, f32), max_r: usize) -> Vec<f32> {
+/// Median of `signal` over angle at each radius around `center`, which ignores
+/// overlapping neighbors that cover only part of the circle.
+fn radial_median_profile(signal: &Array2<f32>, center: (f32, f32), max_r: usize) -> Vec<f32> {
     let mut rings: Vec<Vec<f32>> = vec![Vec::new(); max_r + 1];
     for ((y, x), &v) in signal.indexed_iter() {
-        let r = ((x as f32 - centre.0).powi(2) + (y as f32 - centre.1).powi(2))
+        let r = ((x as f32 - center.0).powi(2) + (y as f32 - center.1).powi(2))
             .sqrt()
             .round() as usize;
         if r <= max_r {
@@ -107,14 +107,14 @@ fn profile_at(profile: &[f32], r: f32) -> f32 {
     }
 }
 
-fn radial_misfit(signal: &Array2<f32>, centre: (f32, f32), max_r: usize) -> (f32, Vec<f32>) {
-    let profile = radial_median_profile(signal, centre, max_r);
+fn radial_misfit(signal: &Array2<f32>, center: (f32, f32), max_r: usize) -> (f32, Vec<f32>) {
+    let profile = radial_median_profile(signal, center, max_r);
     let misfit = signal
         .indexed_iter()
         .map(|((y, x), &v)| {
             (v - profile_at(
                 &profile,
-                ((x as f32 - centre.0).powi(2) + (y as f32 - centre.1).powi(2)).sqrt(),
+                ((x as f32 - center.0).powi(2) + (y as f32 - center.1).powi(2)).sqrt(),
             ))
             .abs()
         })
@@ -122,17 +122,17 @@ fn radial_misfit(signal: &Array2<f32>, centre: (f32, f32), max_r: usize) -> (f32
     (misfit, profile)
 }
 
-/// Fits a rotationally symmetric profile, choosing the centre whose median
+/// Fits a rotationally symmetric profile, choosing the center whose median
 /// radial profile explains the patch with the least absolute residual.
 fn fit_radial(signal: &Array2<f32>, start: (f32, f32)) -> ((f32, f32), Vec<f32>) {
     let (h, w) = signal.dim();
     let max_r = h.max(w);
-    let mut centre = start;
-    let mut best = radial_misfit(signal, centre, max_r);
+    let mut center = start;
+    let mut best = radial_misfit(signal, center, max_r);
     let mut reach = (h.min(w) as f32 / 4.0).max(2.0);
     let mut step = (reach / 6.0).max(0.5);
     while step >= 0.125 {
-        let origin = centre;
+        let origin = center;
         let n = (reach / step).round() as i32;
         for iy in -n..=n {
             for ix in -n..=n {
@@ -140,17 +140,17 @@ fn fit_radial(signal: &Array2<f32>, start: (f32, f32)) -> ((f32, f32), Vec<f32>)
                 let fit = radial_misfit(signal, candidate, max_r);
                 if fit.0 < best.0 {
                     best = fit;
-                    centre = candidate;
+                    center = candidate;
                 }
             }
         }
         reach = 2.0 * step;
         step /= 4.0;
     }
-    (centre, best.1)
+    (center, best.1)
 }
 
-/// Extracts a normalized, centred kernel from `region` of `plane`, which should
+/// Extracts a normalized, centered kernel from `region` of `plane`, which should
 /// contain one isolated source on a roughly flat background.
 pub fn measure(
     plane: &Array2<f32>,
@@ -259,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn radial_mode_ignores_a_partially_overlapping_neighbour() {
+    fn radial_mode_ignores_a_partially_overlapping_neighbor() {
         let disc = defocus(9.0).unwrap();
         let (kh, kw) = disc.dims();
         let mut plane = Array2::from_elem((80, 80), 0.1f32);

@@ -17,6 +17,7 @@ use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::SliderEvent;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -127,9 +128,10 @@ pub struct DecoApp {
 
 impl DecoApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let spec = |label, unit, min, max, step, default, format| ParamSpec {
+        let spec = |label, unit, tooltip, (min, max, step, default), format| ParamSpec {
             label,
             unit,
+            tooltip,
             min,
             max,
             step,
@@ -137,21 +139,61 @@ impl DecoApp {
             logarithmic: false,
             format,
         };
+        let pixels = Some("unit.pixels");
+        let mut param = |spec| Param::new(spec, window, cx);
         let params = Params {
-            radius: Param::new(spec("Disc radius", "px", 0.5, 150.0, 0.1, 5.0, fixed(1)), window, cx),
-            sigma: Param::new(spec("Sigma", "px", 0.3, 60.0, 0.05, 2.0, fixed(2)), window, cx),
-            length: Param::new(spec("Length", "px", 1.0, 300.0, 0.5, 10.0, fixed(1)), window, cx),
-            angle: Param::new(spec("Angle", "°", 0.0, 180.0, 0.5, 0.0, fixed(1)), window, cx),
-            nsr: Param::new(
-                ParamSpec {
-                    logarithmic: true,
-                    ..spec("Noise-to-signal", "", 1e-5, 0.3, 1e-5, 1e-2, scientific)
-                },
-                window,
-                cx,
-            ),
-            iterations: Param::new(spec("Iterations", "", 1.0, 200.0, 1.0, 30.0, fixed(0)), window, cx),
-            exposure: Param::new(spec("Preview exposure", "EV", -4.0, 4.0, 0.1, 0.0, signed), window, cx),
+            radius: param(spec(
+                "param.radius.label",
+                pixels,
+                "param.radius.tooltip",
+                (0.5, 150.0, 0.1, 5.0),
+                fixed(1),
+            )),
+            sigma: param(spec(
+                "param.sigma.label",
+                pixels,
+                "param.sigma.tooltip",
+                (0.3, 60.0, 0.05, 2.0),
+                fixed(2),
+            )),
+            length: param(spec(
+                "param.length.label",
+                pixels,
+                "param.length.tooltip",
+                (1.0, 300.0, 0.5, 10.0),
+                fixed(1),
+            )),
+            angle: param(spec(
+                "param.angle.label",
+                Some("unit.degrees"),
+                "param.angle.tooltip",
+                (0.0, 180.0, 0.5, 0.0),
+                fixed(1),
+            )),
+            nsr: param(ParamSpec {
+                logarithmic: true,
+                ..spec(
+                    "param.nsr.label",
+                    None,
+                    "param.nsr.tooltip",
+                    (1e-5, 0.3, 1e-5, 1e-2),
+                    scientific,
+                )
+            }),
+            iterations: param(spec(
+                "param.iterations.label",
+                None,
+                "param.iterations.tooltip",
+                (1.0, 200.0, 1.0, 30.0),
+                fixed(0),
+            )),
+            exposure: param(spec(
+                "param.exposure.label",
+                Some("unit.ev"),
+                "param.exposure.tooltip",
+                (-4.0, 4.0, 0.1, 0.0),
+                signed,
+            )),
         };
         let mut subscriptions = Vec::new();
         for key in Params::ALL {
@@ -174,7 +216,7 @@ impl DecoApp {
                                 slider.update(cx, |s, cx| s.set_value(value, window, cx));
                                 this.on_param_changed(key, cx);
                             }
-                            None => this.status = format!("“{text}” is not a number").into(),
+                            None => this.status = tr!("status.not_a_number", text = text),
                         }
                         let param = this.params.get(key);
                         let text = param.format(param.value(cx));
@@ -186,7 +228,7 @@ impl DecoApp {
 
         let mut app = Self {
             file: None,
-            status: "Open a RAW or DNG file to begin.".into(),
+            status: tr!("status.start"),
             estimate_notes: Vec::new(),
             tool: Tool::Region,
             drag: None,
@@ -305,7 +347,7 @@ impl DecoApp {
     }
 
     fn load(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
-        self.status = format!("Loading {}…", path.display()).into();
+        self.status = tr!("status.loading", path = path.display());
         let options = self.render_options(OVERVIEW_EDGE, cx);
         self.job = Some(cx.spawn(async move |this, cx| {
             let started = Instant::now();
@@ -322,16 +364,14 @@ impl DecoApp {
                 match result {
                     Ok((path, raw, image, overview_linear, overview)) => {
                         let info = &raw.info;
-                        this.status = format!(
-                            "{} {} · {}×{} · {} · loaded in {:.1?}",
-                            info.make,
-                            info.model,
-                            info.width,
-                            info.height,
-                            info.layout,
-                            started.elapsed()
-                        )
-                        .into();
+                        this.status = tr!(
+                            "status.loaded",
+                            camera = format!("{} {}", info.make, info.model),
+                            width = info.width,
+                            height = info.height,
+                            layout = info.layout,
+                            elapsed = format!("{:.1?}", started.elapsed())
+                        );
                         let name = path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
@@ -352,7 +392,7 @@ impl DecoApp {
                         Self::replace_image(&mut this.before, None, cx);
                         Self::replace_image(&mut this.after, None, cx);
                     }
-                    Err(err) => this.status = format!("Could not open file: {err:#}").into(),
+                    Err(err) => this.status = tr!("status.open_failed", error = format!("{err:#}")),
                 }
                 this.job = None;
                 cx.notify();
@@ -365,7 +405,7 @@ impl DecoApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open".into()),
+            prompt: Some(tr!("dialog.open_prompt")),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await
@@ -412,7 +452,7 @@ impl DecoApp {
         let render = self.render_options(PREVIEW_EDGE, cx);
         let control = Arc::new(Control::default());
         self.preview_control = Some(control.clone());
-        self.status = "Deconvolving preview…".into();
+        self.status = tr!("status.previewing");
 
         self.preview_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(150)).await;
@@ -437,16 +477,17 @@ impl DecoApp {
                         this.preview_linear = Some(linear);
                         Self::replace_image(&mut this.before, Some(render_image(&before)), cx);
                         Self::replace_image(&mut this.after, Some(render_image(&after)), cx);
-                        this.status = format!(
-                            "Preview {}×{} with a {kw}×{kh} PSF in {:.2?}",
-                            roi.width,
-                            roi.height,
-                            started.elapsed()
-                        )
-                        .into();
+                        this.status = tr!(
+                            "status.preview_done",
+                            width = roi.width,
+                            height = roi.height,
+                            kernel_width = kw,
+                            kernel_height = kh,
+                            elapsed = format!("{:.2?}", started.elapsed())
+                        );
                     }
-                    Err(err) if err.to_string() == "cancelled" => {}
-                    Err(err) => this.status = format!("Preview failed: {err:#}").into(),
+                    Err(err) if err.to_string() == "canceled" => {}
+                    Err(err) => this.status = tr!("status.preview_failed", error = format!("{err:#}")),
                 }
                 cx.notify();
             });
@@ -491,7 +532,7 @@ impl DecoApp {
         let roi = self.roi;
         let edge_line = self.edge;
         let radial = self.radial;
-        self.status = "Estimating…".into();
+        self.status = tr!("status.estimating");
         cx.notify();
 
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -502,7 +543,7 @@ impl DecoApp {
                 match result {
                     Ok(estimate) => this.apply_estimate(estimate, window, cx),
                     Err(err) => {
-                        this.status = format!("Estimate failed: {err:#}").into();
+                        this.status = tr!("status.estimate_failed", error = format!("{err:#}"));
                         this.estimate_notes.clear();
                     }
                 }
@@ -519,18 +560,17 @@ impl DecoApp {
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                format!(
-                    "{} {} (residual {:.3})",
-                    if i == 0 { "→" } else { " " },
-                    c.spec,
-                    c.residual
-                )
-                .into()
+                let residual = format!("{:.3}", c.residual);
+                if i == 0 {
+                    tr!("estimate.best_candidate", psf = c.spec, residual = residual)
+                } else {
+                    tr!("estimate.other_candidate", psf = c.spec, residual = residual)
+                }
             })
             .chain(estimate.notes.iter().map(|n| SharedString::from(n.clone())))
             .collect();
         let Some(best) = estimate.best().cloned() else { return };
-        self.status = format!("Estimated {best}").into();
+        self.status = tr!("status.estimated", psf = best);
         match best {
             PsfSpec::Defocus { radius } => {
                 self.model = Model::Defocus;
@@ -618,7 +658,7 @@ impl DecoApp {
                     None => {
                         let fraction = control.fraction();
                         let _ = this.update(cx, |this, cx| {
-                            this.status = format!("Exporting… {:.0}%", fraction * 100.0).into();
+                            this.status = tr!("status.exporting", percent = format!("{:.0}", fraction * 100.0));
                             cx.notify();
                         });
                     }
@@ -626,8 +666,12 @@ impl DecoApp {
             };
             let _ = this.update(cx, |this, cx| {
                 this.status = match result {
-                    Ok(path) => format!("Wrote {} in {:.1?}", path.display(), started.elapsed()).into(),
-                    Err(err) => format!("Export failed: {err:#}").into(),
+                    Ok(path) => tr!(
+                        "status.exported",
+                        path = path.display(),
+                        elapsed = format!("{:.1?}", started.elapsed())
+                    ),
+                    Err(err) => tr!("status.export_failed", error = format!("{err:#}")),
                 };
                 this.job = None;
                 this.job_control = None;
@@ -640,7 +684,7 @@ impl DecoApp {
     fn cancel_job(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(control) = self.job_control.take() {
             control.cancel();
-            self.status = "Cancelling…".into();
+            self.status = tr!("status.canceling");
             cx.notify();
         }
     }
@@ -690,7 +734,7 @@ impl DecoApp {
                 .items_center()
                 .justify_center()
                 .text_color(theme.muted_foreground)
-                .child("No image loaded")
+                .child(tr!("viewer.empty"))
                 .into_any_element();
         };
         let info = &file.raw.info;
@@ -753,7 +797,7 @@ impl DecoApp {
             .into_any_element()
     }
 
-    fn section(title: &'static str, cx: &App) -> Div {
+    fn section(title: SharedString, cx: &App) -> Div {
         v_flex().gap_2().pb_3().child(
             div()
                 .text_xs()
@@ -772,7 +816,8 @@ impl DecoApp {
 
     fn toggle<T: PartialEq + Copy + 'static>(
         id: &'static str,
-        label: &'static str,
+        label: SharedString,
+        tooltip: SharedString,
         current: T,
         value: T,
         cx: &mut Context<Self>,
@@ -781,6 +826,7 @@ impl DecoApp {
         Button::new(id)
             .label(label)
             .compact()
+            .tooltip(tooltip)
             .when(current == value, |b| b.primary())
             .on_click(cx.listener(move |this, _, _, cx| {
                 set(this, value);
@@ -797,21 +843,23 @@ impl DecoApp {
                 let pixels = self.roi.map_or(0, |r| r.width * r.height);
                 estimated_seconds(&self.current_algorithm(cx), pixels.max(1), kernel.dims())
                     .filter(|s| *s > 5.0)
-                    .map(|s| format!("This solver convolves spatially: ~{s:.0}s for this region"))
+                    .map(|s| tr!("solver.spatial_warning", seconds = format!("{s:.0}")))
             });
 
-        let file_section = Self::section("FILE", cx)
+        let file_section = Self::section(tr!("section.file"), cx)
             .child(
                 h_flex()
                     .gap_2()
                     .child(
                         Button::new("open")
-                            .label("Open…")
+                            .label(tr!("file.open.label"))
+                            .tooltip(tr!("file.open.tooltip"))
                             .on_click(cx.listener(Self::open_dialog)),
                     )
                     .child(
                         Button::new("export")
-                            .label("Export DNG…")
+                            .label(tr!("file.export.label"))
+                            .tooltip(tr!("file.export.tooltip"))
                             .primary()
                             .disabled(!has_file || self.job.is_some())
                             .on_click(cx.listener(Self::export)),
@@ -819,7 +867,8 @@ impl DecoApp {
                     .when(self.job_control.is_some(), |row| {
                         row.child(
                             Button::new("cancel")
-                                .label("Cancel")
+                                .label(tr!("file.cancel.label"))
+                                .tooltip(tr!("file.cancel.tooltip"))
                                 .on_click(cx.listener(Self::cancel_job)),
                         )
                     }),
@@ -829,12 +878,13 @@ impl DecoApp {
             })
             .child(self.param_row(ParamKey::Exposure, cx));
 
-        let tool_section = Self::section("SELECT", cx).child(
+        let tool_section = Self::section(tr!("section.select"), cx).child(
             h_flex()
                 .gap_2()
                 .child(Self::toggle(
                     "tool-region",
-                    "Region",
+                    tr!("tool.region.label"),
+                    tr!("tool.region.tooltip"),
                     self.tool,
                     Tool::Region,
                     cx,
@@ -842,7 +892,8 @@ impl DecoApp {
                 ))
                 .child(Self::toggle(
                     "tool-edge",
-                    "Edge line",
+                    tr!("tool.edge.label"),
+                    tr!("tool.edge.tooltip"),
                     self.tool,
                     Tool::Edge,
                     cx,
@@ -852,37 +903,39 @@ impl DecoApp {
 
         let can_region = has_file && self.roi.is_some();
         let can_edge = has_file && self.edge.is_some();
-        let estimate_section = Self::section("ESTIMATE PSF", cx)
+        let estimate_section = Self::section(tr!("section.estimate"), cx)
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
                     .child(
                         Button::new("est-point")
-                            .label("Measure highlight")
+                            .label(tr!("estimate.point.label"))
                             .compact()
                             .disabled(!can_region)
-                            .tooltip("Measure the PSF from one isolated highlight or star inside the region")
+                            .tooltip(tr!("estimate.point.tooltip"))
                             .on_click(cx.listener(|t, _, w, cx| t.run_estimate(EstimateKind::Point, w, cx))),
                     )
                     .child(
                         Button::new("est-edge")
-                            .label("Fit edge")
+                            .label(tr!("estimate.edge.label"))
                             .compact()
                             .disabled(!can_edge)
-                            .tooltip("Fit Gaussian and disc PSFs to the straight edge crossed by the edge line")
+                            .tooltip(tr!("estimate.edge.tooltip"))
                             .on_click(cx.listener(|t, _, w, cx| t.run_estimate(EstimateKind::Edge, w, cx))),
                     )
                     .child(
                         Button::new("est-spec-defocus")
-                            .label("Spectral defocus")
+                            .label(tr!("estimate.spectral_defocus.label"))
+                            .tooltip(tr!("estimate.spectral_defocus.tooltip"))
                             .compact()
                             .disabled(!can_region)
                             .on_click(cx.listener(|t, _, w, cx| t.run_estimate(EstimateKind::SpectralDefocus, w, cx))),
                     )
                     .child(
                         Button::new("est-spec-motion")
-                            .label("Spectral motion")
+                            .label(tr!("estimate.spectral_motion.label"))
+                            .tooltip(tr!("estimate.spectral_motion.tooltip"))
                             .compact()
                             .disabled(!can_region)
                             .on_click(cx.listener(|t, _, w, cx| t.run_estimate(EstimateKind::SpectralMotion, w, cx))),
@@ -890,7 +943,8 @@ impl DecoApp {
             )
             .child(
                 Button::new("radial")
-                    .label("Radially average measured highlights")
+                    .label(tr!("estimate.radial.label"))
+                    .tooltip(tr!("estimate.radial.tooltip"))
                     .compact()
                     .when(self.radial, |b| b.primary())
                     .on_click(cx.listener(|t, _, _, cx| {
@@ -904,13 +958,14 @@ impl DecoApp {
                     .map(|n| div().text_xs().font_family("Menlo").child(n.clone())),
             );
 
-        let psf_section = Self::section("PSF", cx)
+        let psf_section = Self::section(tr!("section.psf"), cx)
             .child(
                 h_flex()
                     .gap_2()
                     .child(Self::toggle(
                         "m-defocus",
-                        "Defocus",
+                        tr!("psf.defocus.label"),
+                        tr!("psf.defocus.tooltip"),
                         self.model,
                         Model::Defocus,
                         cx,
@@ -918,7 +973,8 @@ impl DecoApp {
                     ))
                     .child(Self::toggle(
                         "m-gauss",
-                        "Gaussian",
+                        tr!("psf.gaussian.label"),
+                        tr!("psf.gaussian.tooltip"),
                         self.model,
                         Model::Gaussian,
                         cx,
@@ -926,7 +982,8 @@ impl DecoApp {
                     ))
                     .child(Self::toggle(
                         "m-motion",
-                        "Motion",
+                        tr!("psf.motion.label"),
+                        tr!("psf.motion.tooltip"),
                         self.model,
                         Model::Motion,
                         cx,
@@ -935,7 +992,8 @@ impl DecoApp {
                     .when(self.measured.is_some(), |row| {
                         row.child(Self::toggle(
                             "m-measured",
-                            "Measured",
+                            tr!("psf.measured.label"),
+                            tr!("psf.measured.tooltip"),
                             self.model,
                             Model::Measured,
                             cx,
@@ -956,6 +1014,8 @@ impl DecoApp {
             .when_some(self.psf_thumb.clone(), |sec, thumb| {
                 sec.child(
                     div()
+                        .id("psf-thumbnail")
+                        .tooltip(|window, cx| Tooltip::new(tr!("psf.thumbnail.tooltip")).build(window, cx))
                         .size(px(160.))
                         .border_1()
                         .border_color(cx.theme().border)
@@ -964,14 +1024,15 @@ impl DecoApp {
                 )
             });
 
-        let solver_section = Self::section("SOLVER", cx)
+        let solver_section = Self::section(tr!("section.solver"), cx)
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
                     .child(Self::toggle(
                         "s-wiener",
-                        "Wiener",
+                        tr!("solver.wiener.label"),
+                        tr!("solver.wiener.tooltip"),
                         self.solver,
                         Solver::Wiener,
                         cx,
@@ -979,7 +1040,8 @@ impl DecoApp {
                     ))
                     .child(Self::toggle(
                         "s-uwiener",
-                        "Auto Wiener",
+                        tr!("solver.auto_wiener.label"),
+                        tr!("solver.auto_wiener.tooltip"),
                         self.solver,
                         Solver::UnsupervisedWiener,
                         cx,
@@ -987,7 +1049,8 @@ impl DecoApp {
                     ))
                     .child(Self::toggle(
                         "s-rl",
-                        "Richardson-Lucy",
+                        tr!("solver.richardson_lucy.label"),
+                        tr!("solver.richardson_lucy.tooltip"),
                         self.solver,
                         Solver::RichardsonLucy,
                         cx,
@@ -995,7 +1058,8 @@ impl DecoApp {
                     ))
                     .child(Self::toggle(
                         "s-rltv",
-                        "RL-TV",
+                        tr!("solver.richardson_lucy_tv.label"),
+                        tr!("solver.richardson_lucy_tv.tooltip"),
                         self.solver,
                         Solver::RichardsonLucyTv,
                         cx,
@@ -1018,13 +1082,14 @@ impl DecoApp {
         } else {
             self.after.clone()
         };
-        let preview_section = Self::section("PREVIEW", cx)
+        let preview_section = Self::section(tr!("section.preview"), cx)
             .child(
                 h_flex()
                     .gap_2()
                     .child(
                         Button::new("show-after")
-                            .label("After")
+                            .label(tr!("preview.after.label"))
+                            .tooltip(tr!("preview.after.tooltip"))
                             .compact()
                             .when(!self.show_before, |b| b.primary())
                             .on_click(cx.listener(|t, _, _, cx| {
@@ -1034,7 +1099,8 @@ impl DecoApp {
                     )
                     .child(
                         Button::new("show-before")
-                            .label("Before")
+                            .label(tr!("preview.before.label"))
+                            .tooltip(tr!("preview.before.tooltip"))
                             .compact()
                             .when(self.show_before, |b| b.primary())
                             .on_click(cx.listener(|t, _, _, cx| {
@@ -1059,7 +1125,7 @@ impl DecoApp {
                             .justify_center()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Drag a region on the image")
+                            .child(tr!("preview.empty"))
                     }),
             );
 
@@ -1091,7 +1157,7 @@ fn estimate(
     edge_line: Option<((f32, f32), (f32, f32))>,
     radial: bool,
 ) -> anyhow::Result<Estimate> {
-    let roi = || roi.ok_or_else(|| anyhow::anyhow!("drag a region first"));
+    let roi = || roi.ok_or_else(|| anyhow::anyhow!(tr!("estimate.need_region")));
     Ok(match kind {
         EstimateKind::Point => {
             let (lum, local, _) = DecoApp::luminance_around(image, roi()?, 0);
@@ -1102,7 +1168,7 @@ fn estimate(
             point::measure(&lum, local, &options)?.2
         }
         EstimateKind::Edge => {
-            let (a, b) = edge_line.ok_or_else(|| anyhow::anyhow!("draw an edge line first"))?;
+            let (a, b) = edge_line.ok_or_else(|| anyhow::anyhow!(tr!("estimate.need_edge")))?;
             let (h, w) = image.dim();
             let bounds = region_between(a, b)
                 .unwrap_or(Region {
@@ -1112,7 +1178,7 @@ fn estimate(
                     height: 8,
                 })
                 .clamped_to(h, w)
-                .ok_or_else(|| anyhow::anyhow!("edge line is outside the image"))?;
+                .ok_or_else(|| anyhow::anyhow!(tr!("estimate.edge_outside")))?;
             let margin = EDGE_HALF_WIDTH as usize + 4;
             let (lum, _, context) = DecoApp::luminance_around(image, bounds, margin);
             let shift = |p: (f32, f32)| (p.0 - context.x as f32, p.1 - context.y as f32);

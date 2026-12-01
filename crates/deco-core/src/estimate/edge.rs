@@ -81,9 +81,9 @@ pub fn profile(plane: &Array2<f32>, line: &EdgeLine) -> Result<EdgeProfile, Esti
     }
     let n = (dx / length, dy / length);
     let t = (-n.1, n.0);
-    let centre = ((line.from.0 + line.to.0) / 2.0, (line.from.1 + line.to.1) / 2.0);
+    let center = ((line.from.0 + line.to.0) / 2.0, (line.from.1 + line.to.1) / 2.0);
     let half_len = length / 2.0;
-    let sample = |s: f32, u: f32| bilinear(plane, centre.0 + s * n.0 + u * t.0, centre.1 + s * n.1 + u * t.1);
+    let sample = |s: f32, u: f32| bilinear(plane, center.0 + s * n.0 + u * t.0, center.1 + s * n.1 + u * t.1);
 
     // Locate the edge on each slice along the strip, then fit a line through
     // those positions so a slightly slanted edge is handled.
@@ -108,11 +108,11 @@ pub fn profile(plane: &Array2<f32>, line: &EdgeLine) -> Result<EdgeProfile, Esti
     let mut sum = vec![0.0f32; bins];
     let mut count = vec![0u32; bins];
     let reach = (half_len + line.half_width) as i64 + 2;
-    let (cx, cy) = (centre.0.round() as i64, centre.1.round() as i64);
+    let (cx, cy) = (center.0.round() as i64, center.1.round() as i64);
     let (h, w) = plane.dim();
     for py in (cy - reach).max(0)..(cy + reach).min(h as i64) {
         for px in (cx - reach).max(0)..(cx + reach).min(w as i64) {
-            let (rx, ry) = (px as f32 - centre.0, py as f32 - centre.1);
+            let (rx, ry) = (px as f32 - center.0, py as f32 - center.1);
             let s = rx * n.0 + ry * n.1;
             let u = rx * t.0 + ry * t.1;
             if u.abs() > line.half_width || s.abs() > half_len {
@@ -244,10 +244,10 @@ fn best_fit(lo: f32, hi: f32, eval: impl Fn(f32) -> f32) -> (f32, f32) {
 /// Fits Gaussian and defocus-disc PSFs to the edge crossed by `line`.
 pub fn estimate(plane: &Array2<f32>, line: &EdgeLine) -> Result<(EdgeProfile, Estimate), EstimateError> {
     let profile = profile(plane, line)?;
-    let centre =
+    let center =
         profile.lsf.iter().enumerate().map(|(i, v)| i as f32 * v).sum::<f32>() / profile.lsf.iter().sum::<f32>();
     let xs: Vec<f32> = (0..profile.lsf.len())
-        .map(|i| (i as f32 - centre) * profile.spacing)
+        .map(|i| (i as f32 - center) * profile.spacing)
         .collect();
     let max_extent = xs.last().copied().unwrap_or(1.0).abs().max(xs[0].abs());
 

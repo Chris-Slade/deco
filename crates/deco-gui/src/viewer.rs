@@ -81,9 +81,9 @@ pub fn paint_line(window: &mut Window, a: Point<Pixels>, b: Point<Pixels>, color
     let steps = (length / 3.0).ceil().max(1.0) as usize;
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
-        let centre = point(a.x + px(dx * t), a.y + px(dy * t));
+        let center = point(a.x + px(dx * t), a.y + px(dy * t));
         window.paint_quad(fill(
-            Bounds::new(point(centre.x - px(1.), centre.y - px(1.)), size(px(2.), px(2.))),
+            Bounds::new(point(center.x - px(1.), center.y - px(1.)), size(px(2.), px(2.))),
             color,
         ));
     }

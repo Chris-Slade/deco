@@ -16,3 +16,4 @@ image.workspace = true
 ndarray.workspace = true
 futures-lite = "2"
 serde_json = "1"
+rust-i18n = "4.2"

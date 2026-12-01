@@ -19,7 +19,7 @@ const BESSEL_J1_FIRST_ZERO: f32 = 3.831_706;
 /// and the detrending window dominate.
 const MIN_INDEX: usize = 8;
 
-/// Log power spectrum of a Hann-windowed square crop, DC at the centre.
+/// Log power spectrum of a Hann-windowed square crop, DC at the center.
 pub fn log_power_spectrum(plane: &Array2<f32>, region: Region) -> Result<Array2<f32>, EstimateError> {
     let (h, w) = plane.dim();
     let region = region.clamped_to(h, w).ok_or(EstimateError::BadRegion)?;
@@ -193,9 +193,9 @@ pub fn estimate_motion(plane: &Array2<f32>, region: Region) -> Result<Estimate, 
     }
 
     let profile = projection(&spectrum, angle);
-    let centre = n / 2;
-    let one_sided: Vec<f32> = (0..centre)
-        .map(|i| 0.5 * (profile[centre + i] + profile[centre - i]))
+    let center = n / 2;
+    let one_sided: Vec<f32> = (0..center)
+        .map(|i| 0.5 * (profile[center + i] + profile[center - i]))
         .collect();
     let (index, depth) = harmonic_comb(&one_sided, MIN_INDEX, &[1.0, 2.0, 3.0])
         .ok_or_else(|| EstimateError::NoSignal("no motion stripes found".into()))?;
