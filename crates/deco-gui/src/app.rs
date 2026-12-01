@@ -1141,7 +1141,7 @@ impl DecoApp {
             .child(
                 div()
                     .w_full()
-                    .h(px(380.))
+                    .aspect_square()
                     .bg(rgb(CANVAS))
                     .border_1()
                     .border_color(cx.theme().border)
@@ -1238,9 +1238,13 @@ impl Render for DecoApp {
             .size_full()
             .bg(bg)
             .child(
-                h_resizable("main")
-                    .child(resizable_panel().child(self.render_viewer(cx)))
-                    .child(resizable_panel().size(px(440.)).child(self.render_controls(cx))),
+                // The panel group sizes itself to 100% of its parent; this
+                // wrapper's parent height excludes the status bar.
+                div().flex_1().min_h_0().w_full().child(
+                    h_resizable("main")
+                        .child(resizable_panel().child(self.render_viewer(cx)))
+                        .child(resizable_panel().size(px(440.)).child(self.render_controls(cx))),
+                ),
             )
             .child(
                 div()
