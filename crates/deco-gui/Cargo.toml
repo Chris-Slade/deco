@@ -1,0 +1,18 @@
+[package]
+name = "deco-gui"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.100"
+
+[[bin]]
+name = "deco-gui"
+path = "src/main.rs"
+
+[dependencies]
+deco-core = { path = "../deco-core" }
+gpui-kit = "0.12"
+anyhow.workspace = true
+image.workspace = true
+ndarray.workspace = true
+futures-lite = "2"
+serde_json = "1"

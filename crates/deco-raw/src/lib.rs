@@ -247,7 +247,7 @@ pub unsafe extern "C" fn deco_raw_demosaic(handle: *const DecoRawHandle, out: *m
         let samples = image.data.as_f32().into_owned();
 
         let rgb: Vec<[f32; 3]> = match layout_of(&image)? {
-            DECO_RAW_LAYOUT_LINEAR => samples.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect(),
+            DECO_RAW_LAYOUT_LINEAR => samples.as_chunks::<3>().0.iter().map(|p| [p[0], p[1], p[2]]).collect(),
             layout => {
                 let pixels = PixF32::new_with(samples, image.width, image.height);
                 let cfa = &image.camera.cfa;

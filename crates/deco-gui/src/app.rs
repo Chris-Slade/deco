@@ -1,0 +1,1162 @@
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use deco_core::develop::{RenderOptions, downsample, render_srgb};
+use deco_core::estimate::edge::{self, EdgeLine};
+use deco_core::estimate::{Estimate, point, spectral};
+use deco_core::psf_spec::kernel_to_image;
+use deco_core::{
+    Algorithm, Control, DngOptions, LinearImage, PsfSpec, RawFile, Region, SolveOptions, deconvolve, deconvolve_region,
+    estimated_seconds,
+};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::slider::SliderEvent;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::params::{Param, ParamKey, ParamSpec, fixed, scientific, signed};
+use crate::viewer::{ViewGeometry, paint_line, region_between, render_image};
+
+const OVERVIEW_EDGE: usize = 2400;
+const PREVIEW_EDGE: usize = 900;
+const EDGE_HALF_WIDTH: f32 = 32.0;
+const CANVAS: u32 = 0x262626;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Region,
+    Edge,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Model {
+    Defocus,
+    Gaussian,
+    Motion,
+    Measured,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Solver {
+    Wiener,
+    UnsupervisedWiener,
+    RichardsonLucy,
+    RichardsonLucyTv,
+}
+
+struct Loaded {
+    raw: Arc<RawFile>,
+    image: Arc<LinearImage>,
+    /// Linear data downsampled to the overview size, so exposure changes
+    /// re-render without touching the full-resolution image.
+    overview_linear: Arc<LinearImage>,
+    overview: Arc<RenderImage>,
+    name: SharedString,
+}
+
+struct Params {
+    radius: Param,
+    sigma: Param,
+    length: Param,
+    angle: Param,
+    nsr: Param,
+    iterations: Param,
+    exposure: Param,
+}
+
+impl Params {
+    const ALL: [ParamKey; 7] = [
+        ParamKey::Radius,
+        ParamKey::Sigma,
+        ParamKey::Length,
+        ParamKey::Angle,
+        ParamKey::Nsr,
+        ParamKey::Iterations,
+        ParamKey::Exposure,
+    ];
+
+    fn get(&self, key: ParamKey) -> &Param {
+        match key {
+            ParamKey::Radius => &self.radius,
+            ParamKey::Sigma => &self.sigma,
+            ParamKey::Length => &self.length,
+            ParamKey::Angle => &self.angle,
+            ParamKey::Nsr => &self.nsr,
+            ParamKey::Iterations => &self.iterations,
+            ParamKey::Exposure => &self.exposure,
+        }
+    }
+}
+
+pub struct DecoApp {
+    file: Option<Loaded>,
+    status: SharedString,
+    estimate_notes: Vec<SharedString>,
+    tool: Tool,
+    drag: Option<((f32, f32), (f32, f32))>,
+    roi: Option<Region>,
+    edge: Option<((f32, f32), (f32, f32))>,
+    geometry: Rc<Cell<Option<ViewGeometry>>>,
+    model: Model,
+    measured: Option<PsfSpec>,
+    radial: bool,
+    solver: Solver,
+    params: Params,
+    before: Option<Arc<RenderImage>>,
+    after: Option<Arc<RenderImage>>,
+    /// Linear before/after crops of the last finished preview, re-rendered
+    /// directly when only the display exposure changes.
+    preview_linear: Option<Arc<(LinearImage, LinearImage)>>,
+    preview_render_task: Option<Task<()>>,
+    psf_thumb: Option<Arc<RenderImage>>,
+    show_before: bool,
+    preview_task: Option<Task<()>>,
+    preview_control: Option<Arc<Control>>,
+    overview_task: Option<Task<()>>,
+    job: Option<Task<()>>,
+    job_control: Option<Arc<Control>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl DecoApp {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let spec = |label, unit, min, max, step, default, format| ParamSpec {
+            label,
+            unit,
+            min,
+            max,
+            step,
+            default,
+            logarithmic: false,
+            format,
+        };
+        let params = Params {
+            radius: Param::new(spec("Disc radius", "px", 0.5, 150.0, 0.1, 5.0, fixed(1)), window, cx),
+            sigma: Param::new(spec("Sigma", "px", 0.3, 60.0, 0.05, 2.0, fixed(2)), window, cx),
+            length: Param::new(spec("Length", "px", 1.0, 300.0, 0.5, 10.0, fixed(1)), window, cx),
+            angle: Param::new(spec("Angle", "°", 0.0, 180.0, 0.5, 0.0, fixed(1)), window, cx),
+            nsr: Param::new(
+                ParamSpec {
+                    logarithmic: true,
+                    ..spec("Noise-to-signal", "", 1e-5, 0.3, 1e-5, 1e-2, scientific)
+                },
+                window,
+                cx,
+            ),
+            iterations: Param::new(spec("Iterations", "", 1.0, 200.0, 1.0, 30.0, fixed(0)), window, cx),
+            exposure: Param::new(spec("Preview exposure", "EV", -4.0, 4.0, 0.1, 0.0, signed), window, cx),
+        };
+        let mut subscriptions = Vec::new();
+        for key in Params::ALL {
+            let param = params.get(key);
+            subscriptions.push(
+                cx.subscribe_in(&param.slider, window, move |this, _, _: &SliderEvent, window, cx| {
+                    this.params.get(key).sync_text(window, cx);
+                    this.on_param_changed(key, cx);
+                }),
+            );
+            subscriptions.push(cx.subscribe_in(
+                &param.input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let text = input.read(cx).value();
+                        match this.params.get(key).parse(&text) {
+                            Some(value) => {
+                                let slider = this.params.get(key).slider.clone();
+                                slider.update(cx, |s, cx| s.set_value(value, window, cx));
+                                this.on_param_changed(key, cx);
+                            }
+                            None => this.status = format!("“{text}” is not a number").into(),
+                        }
+                        let param = this.params.get(key);
+                        let text = param.format(param.value(cx));
+                        input.update(cx, |s, cx| s.set_value(text, window, cx));
+                    }
+                },
+            ));
+        }
+
+        let mut app = Self {
+            file: None,
+            status: "Open a RAW or DNG file to begin.".into(),
+            estimate_notes: Vec::new(),
+            tool: Tool::Region,
+            drag: None,
+            roi: None,
+            edge: None,
+            geometry: Rc::new(Cell::new(None)),
+            model: Model::Defocus,
+            measured: None,
+            radial: true,
+            solver: Solver::Wiener,
+            params,
+            before: None,
+            after: None,
+            preview_linear: None,
+            preview_render_task: None,
+            psf_thumb: None,
+            show_before: false,
+            preview_task: None,
+            preview_control: None,
+            overview_task: None,
+            job: None,
+            job_control: None,
+            _subscriptions: subscriptions,
+        };
+        if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
+            app.load(path, window, cx);
+        }
+        app.update_psf_thumb(cx);
+        app
+    }
+
+    fn value(&self, key: ParamKey, cx: &App) -> f32 {
+        self.params.get(key).value(cx)
+    }
+
+    fn set_param(&self, key: ParamKey, value: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.params.get(key).set(value, window, cx);
+    }
+
+    fn reset_param(&mut self, key: ParamKey, window: &mut Window, cx: &mut Context<Self>) {
+        let param = self.params.get(key);
+        param.set(param.default, window, cx);
+        self.on_param_changed(key, cx);
+    }
+
+    fn on_param_changed(&mut self, key: ParamKey, cx: &mut Context<Self>) {
+        if key == ParamKey::Exposure {
+            self.schedule_overview(cx);
+            self.schedule_preview_render(cx);
+            cx.notify();
+        } else {
+            self.on_parameters_changed(cx);
+        }
+    }
+
+    fn current_spec(&self, cx: &App) -> Option<PsfSpec> {
+        Some(match self.model {
+            Model::Defocus => PsfSpec::Defocus {
+                radius: self.value(ParamKey::Radius, cx),
+            },
+            Model::Gaussian => PsfSpec::Gaussian {
+                sigma: self.value(ParamKey::Sigma, cx),
+            },
+            Model::Motion => PsfSpec::Motion {
+                length: self.value(ParamKey::Length, cx),
+                angle_deg: self.value(ParamKey::Angle, cx),
+            },
+            Model::Measured => self.measured.clone()?,
+        })
+    }
+
+    fn current_algorithm(&self, cx: &App) -> Algorithm {
+        let nsr = self.value(ParamKey::Nsr, cx);
+        let iterations = self.value(ParamKey::Iterations, cx).round().max(1.0) as usize;
+        match self.solver {
+            Solver::Wiener => Algorithm::Wiener { nsr },
+            Solver::UnsupervisedWiener => Algorithm::UnsupervisedWiener,
+            Solver::RichardsonLucy => Algorithm::RichardsonLucy {
+                iterations,
+                damping: None,
+            },
+            Solver::RichardsonLucyTv => Algorithm::RichardsonLucyTv {
+                iterations,
+                tv_weight: 2e-3,
+            },
+        }
+    }
+
+    fn render_options(&self, max_edge: usize, cx: &App) -> RenderOptions {
+        RenderOptions {
+            exposure_ev: self.value(ParamKey::Exposure, cx),
+            max_edge: Some(max_edge),
+            apply_orientation: true,
+        }
+    }
+
+    fn replace_image(slot: &mut Option<Arc<RenderImage>>, image: Option<Arc<RenderImage>>, cx: &mut App) {
+        if let Some(old) = std::mem::replace(slot, image) {
+            cx.drop_image(old, None);
+        }
+    }
+
+    fn on_parameters_changed(&mut self, cx: &mut Context<Self>) {
+        self.update_psf_thumb(cx);
+        self.schedule_preview(cx);
+        cx.notify();
+    }
+
+    fn update_psf_thumb(&mut self, cx: &mut Context<Self>) {
+        let thumb = self.current_spec(cx).and_then(|spec| spec.kernel().ok()).map(|kernel| {
+            let scale = (160 / kernel.dims().0.max(1)).clamp(1, 16) as u32;
+            let gray = kernel_to_image(&kernel, scale);
+            render_image(&image::DynamicImage::ImageLuma8(gray).to_rgb8())
+        });
+        Self::replace_image(&mut self.psf_thumb, thumb, cx);
+    }
+
+    fn load(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        self.status = format!("Loading {}…", path.display()).into();
+        let options = self.render_options(OVERVIEW_EDGE, cx);
+        self.job = Some(cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            let result = cx
+                .background_spawn(async move {
+                    let raw = RawFile::open(&path)?;
+                    let image = raw.demosaic()?;
+                    let overview_linear = downsample(&image, OVERVIEW_EDGE);
+                    let overview = render_srgb(&overview_linear, &options);
+                    anyhow::Ok((path, raw, image, overview_linear, overview))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((path, raw, image, overview_linear, overview)) => {
+                        let info = &raw.info;
+                        this.status = format!(
+                            "{} {} · {}×{} · {} · loaded in {:.1?}",
+                            info.make,
+                            info.model,
+                            info.width,
+                            info.height,
+                            info.layout,
+                            started.elapsed()
+                        )
+                        .into();
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if let Some(old) = this.file.take() {
+                            cx.drop_image(old.overview, None);
+                        }
+                        this.file = Some(Loaded {
+                            raw: Arc::new(raw),
+                            image: Arc::new(image),
+                            overview_linear: Arc::new(overview_linear),
+                            overview: render_image(&overview),
+                            name: name.into(),
+                        });
+                        this.roi = None;
+                        this.edge = None;
+                        this.preview_linear = None;
+                        Self::replace_image(&mut this.before, None, cx);
+                        Self::replace_image(&mut this.after, None, cx);
+                    }
+                    Err(err) => this.status = format!("Could not open file: {err:#}").into(),
+                }
+                this.job = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn open_dialog(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |this, window, cx| this.load(path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Re-renders the overview after a short pause; a newer request replaces
+    /// (and so cancels) a pending one, which keeps slider drags responsive.
+    fn schedule_overview(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        let image = file.overview_linear.clone();
+        let options = RenderOptions {
+            max_edge: None,
+            ..self.render_options(OVERVIEW_EDGE, cx)
+        };
+        self.overview_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+            let overview = cx.background_spawn(async move { render_srgb(&image, &options) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(file) = &mut this.file {
+                    let old = std::mem::replace(&mut file.overview, render_image(&overview));
+                    cx.drop_image(old, None);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn schedule_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(control) = self.preview_control.take() {
+            control.cancel();
+        }
+        let (Some(file), Some(roi), Some(spec)) = (&self.file, self.roi, self.current_spec(cx)) else {
+            self.preview_task = None;
+            return;
+        };
+        let image = file.image.clone();
+        let algorithm = self.current_algorithm(cx);
+        let render = self.render_options(PREVIEW_EDGE, cx);
+        let control = Arc::new(Control::default());
+        self.preview_control = Some(control.clone());
+        self.status = "Deconvolving preview…".into();
+
+        self.preview_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let started = Instant::now();
+            let result = cx
+                .background_spawn(async move {
+                    let kernel = spec.kernel()?;
+                    let options = SolveOptions {
+                        algorithm,
+                        ..SolveOptions::default()
+                    };
+                    let restored = deconvolve_region(&image, roi, &kernel, &options, &control)?;
+                    let linear = Arc::new((image.crop(roi), restored));
+                    let before = render_srgb(&linear.0, &render);
+                    let after = render_srgb(&linear.1, &render);
+                    anyhow::Ok((linear, before, after, kernel.dims()))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((linear, before, after, (kh, kw))) => {
+                        this.preview_linear = Some(linear);
+                        Self::replace_image(&mut this.before, Some(render_image(&before)), cx);
+                        Self::replace_image(&mut this.after, Some(render_image(&after)), cx);
+                        this.status = format!(
+                            "Preview {}×{} with a {kw}×{kh} PSF in {:.2?}",
+                            roi.width,
+                            roi.height,
+                            started.elapsed()
+                        )
+                        .into();
+                    }
+                    Err(err) if err.to_string() == "cancelled" => {}
+                    Err(err) => this.status = format!("Preview failed: {err:#}").into(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Re-renders the last preview at the current exposure without solving again.
+    fn schedule_preview_render(&mut self, cx: &mut Context<Self>) {
+        let Some(linear) = self.preview_linear.clone() else {
+            return;
+        };
+        let render = self.render_options(PREVIEW_EDGE, cx);
+        self.preview_render_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+            let (before, after) = cx
+                .background_spawn(async move { (render_srgb(&linear.0, &render), render_srgb(&linear.1, &render)) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                Self::replace_image(&mut this.before, Some(render_image(&before)), cx);
+                Self::replace_image(&mut this.after, Some(render_image(&after)), cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Crops the luminance around `region` (expanded by `margin`) and returns it
+    /// with the region translated into the crop's coordinates.
+    fn luminance_around(image: &LinearImage, region: Region, margin: usize) -> (ndarray::Array2<f32>, Region, Region) {
+        let (h, w) = image.dim();
+        let context = region.expanded(margin, h, w);
+        let local = Region {
+            x: region.x - context.x,
+            y: region.y - context.y,
+            ..region
+        };
+        (image.crop(context).luminance(), local, context)
+    }
+
+    fn run_estimate(&mut self, kind: EstimateKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        let image = file.image.clone();
+        let roi = self.roi;
+        let edge_line = self.edge;
+        let radial = self.radial;
+        self.status = "Estimating…".into();
+        cx.notify();
+
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { estimate(kind, &image, roi, edge_line, radial) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(estimate) => this.apply_estimate(estimate, window, cx),
+                    Err(err) => {
+                        this.status = format!("Estimate failed: {err:#}").into();
+                        this.estimate_notes.clear();
+                    }
+                }
+                this.job = None;
+                cx.notify();
+            });
+        });
+        self.job = Some(task);
+    }
+
+    fn apply_estimate(&mut self, estimate: Estimate, window: &mut Window, cx: &mut Context<Self>) {
+        self.estimate_notes = estimate
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                format!(
+                    "{} {} (residual {:.3})",
+                    if i == 0 { "→" } else { " " },
+                    c.spec,
+                    c.residual
+                )
+                .into()
+            })
+            .chain(estimate.notes.iter().map(|n| SharedString::from(n.clone())))
+            .collect();
+        let Some(best) = estimate.best().cloned() else { return };
+        self.status = format!("Estimated {best}").into();
+        match best {
+            PsfSpec::Defocus { radius } => {
+                self.model = Model::Defocus;
+                self.set_param(ParamKey::Radius, radius, window, cx);
+            }
+            PsfSpec::Gaussian { sigma } => {
+                self.model = Model::Gaussian;
+                self.set_param(ParamKey::Sigma, sigma, window, cx);
+            }
+            PsfSpec::Motion { length, angle_deg } => {
+                self.model = Model::Motion;
+                self.set_param(ParamKey::Length, length, window, cx);
+                self.set_param(ParamKey::Angle, angle_deg, window, cx);
+            }
+            spec @ (PsfSpec::Samples { .. } | PsfSpec::Kernel { .. } | PsfSpec::OrientedGaussian { .. }) => {
+                self.model = Model::Measured;
+                self.measured = Some(spec);
+                if let Some(PsfSpec::Defocus { radius }) = estimate.candidates.get(1).map(|c| &c.spec) {
+                    self.set_param(ParamKey::Radius, *radius, window, cx);
+                }
+            }
+        }
+        self.on_parameters_changed(cx);
+    }
+
+    fn export(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(file), Some(spec)) = (&self.file, self.current_spec(cx)) else {
+            return;
+        };
+        let raw = file.raw.clone();
+        let image = file.image.clone();
+        let algorithm = self.current_algorithm(cx);
+        let directory = raw.path.parent().map(PathBuf::from).unwrap_or_default();
+        let stem = raw
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let suggested = format!("{stem}-deco.dng");
+        let target = cx.prompt_for_new_path(&directory, Some(&suggested));
+        let control = Arc::new(Control::default());
+        self.job_control = Some(control.clone());
+
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = target.await else {
+                let _ = this.update(cx, |this, _| this.job_control = None);
+                return;
+            };
+            let started = Instant::now();
+            let work_control = control.clone();
+            let mut work = cx.background_spawn(async move {
+                let kernel = spec.kernel()?;
+                let options = SolveOptions {
+                    algorithm,
+                    ..SolveOptions::default()
+                };
+                let restored = deconvolve(&image, &kernel, &options, &work_control)?;
+                let preview = render_srgb(
+                    &restored,
+                    &RenderOptions {
+                        apply_orientation: false,
+                        max_edge: Some(1024),
+                        ..Default::default()
+                    },
+                );
+                raw.write_linear_dng(
+                    &restored,
+                    &path,
+                    &DngOptions {
+                        float_samples: false,
+                        preview: Some(preview),
+                    },
+                )?;
+                anyhow::Ok(path)
+            });
+            let result = loop {
+                let tick = cx.background_executor().timer(Duration::from_millis(250));
+                match futures_lite::future::or(async { Some((&mut work).await) }, async {
+                    tick.await;
+                    None
+                })
+                .await
+                {
+                    Some(result) => break result,
+                    None => {
+                        let fraction = control.fraction();
+                        let _ = this.update(cx, |this, cx| {
+                            this.status = format!("Exporting… {:.0}%", fraction * 100.0).into();
+                            cx.notify();
+                        });
+                    }
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.status = match result {
+                    Ok(path) => format!("Wrote {} in {:.1?}", path.display(), started.elapsed()).into(),
+                    Err(err) => format!("Export failed: {err:#}").into(),
+                };
+                this.job = None;
+                this.job_control = None;
+                cx.notify();
+            });
+        });
+        self.job = Some(task);
+    }
+
+    fn cancel_job(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(control) = self.job_control.take() {
+            control.cancel();
+            self.status = "Cancelling…".into();
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(geometry) = self.geometry.get() {
+            let p = geometry.screen_to_sensor(event.position);
+            self.drag = Some((p, p));
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let (Some((start, _)), Some(geometry), Some(MouseButton::Left)) =
+            (self.drag, self.geometry.get(), event.pressed_button)
+        {
+            self.drag = Some((start, geometry.screen_to_sensor(event.position)));
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((start, end)) = self.drag.take() else { return };
+        match self.tool {
+            Tool::Region => {
+                if let Some(region) = region_between(start, end) {
+                    self.roi = Some(region);
+                    self.schedule_preview(cx);
+                }
+            }
+            Tool::Edge => {
+                let length = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
+                if length >= 8.0 {
+                    self.edge = Some((start, end));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_viewer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(file) = &self.file else {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .child("No image loaded")
+                .into_any_element();
+        };
+        let info = &file.raw.info;
+        let sensor = (info.width as f32, info.height as f32);
+        let orientation = info.orientation;
+        let geometry = self.geometry.clone();
+        let roi = self.roi;
+        let edge_line = self.edge;
+        let drag = self.drag.map(|d| (self.tool, d));
+        let accent = theme.primary;
+        let edge_color = theme.danger;
+
+        div()
+            .id("viewer")
+            .relative()
+            .size_full()
+            .bg(rgb(CANVAS))
+            .cursor_crosshair()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .child(img(file.overview.clone()).size_full().object_fit(ObjectFit::Contain))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        let g = ViewGeometry {
+                            bounds,
+                            sensor,
+                            orientation,
+                        };
+                        geometry.set(Some(g));
+                        g
+                    },
+                    move |_, g, window, _| {
+                        if let Some(region) = roi {
+                            window.paint_quad(outline(g.region_to_screen(region), accent, BorderStyle::Solid));
+                        }
+                        if let Some((a, b)) = edge_line {
+                            paint_line(window, g.sensor_to_screen(a), g.sensor_to_screen(b), edge_color);
+                        }
+                        match drag {
+                            Some((Tool::Region, (a, b))) => {
+                                if let Some(region) = region_between(a, b) {
+                                    window.paint_quad(outline(g.region_to_screen(region), accent, BorderStyle::Dashed));
+                                }
+                            }
+                            Some((Tool::Edge, (a, b))) => {
+                                paint_line(window, g.sensor_to_screen(a), g.sensor_to_screen(b), edge_color)
+                            }
+                            None => {}
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    fn section(title: &'static str, cx: &App) -> Div {
+        v_flex().gap_2().pb_3().child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child(title),
+        )
+    }
+
+    fn param_row(&self, key: ParamKey, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        self.params.get(key).render(key, move |key, window, cx| {
+            let _ = entity.update(cx, |this, cx| this.reset_param(key, window, cx));
+        })
+    }
+
+    fn toggle<T: PartialEq + Copy + 'static>(
+        id: &'static str,
+        label: &'static str,
+        current: T,
+        value: T,
+        cx: &mut Context<Self>,
+        set: fn(&mut Self, T),
+    ) -> Button {
+        Button::new(id)
+            .label(label)
+            .compact()
+            .when(current == value, |b| b.primary())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                set(this, value);
+                this.on_parameters_changed(cx);
+            }))
+    }
+
+    fn render_controls(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_file = self.file.is_some();
+        let spatial_warning = self
+            .current_spec(cx)
+            .and_then(|spec| spec.kernel().ok())
+            .and_then(|kernel| {
+                let pixels = self.roi.map_or(0, |r| r.width * r.height);
+                estimated_seconds(&self.current_algorithm(cx), pixels.max(1), kernel.dims())
+                    .filter(|s| *s > 5.0)
+                    .map(|s| format!("This solver convolves spatially: ~{s:.0}s for this region"))
+            });
+
+        let file_section = Self::section("FILE", cx)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("open")
+                            .label("Open…")
+                            .on_click(cx.listener(Self::open_dialog)),
+                    )
+                    .child(
+                        Button::new("export")
+                            .label("Export DNG…")
+                            .primary()
+                            .disabled(!has_file || self.job.is_some())
+                            .on_click(cx.listener(Self::export)),
+                    )
+                    .when(self.job_control.is_some(), |row| {
+                        row.child(
+                            Button::new("cancel")
+                                .label("Cancel")
+                                .on_click(cx.listener(Self::cancel_job)),
+                        )
+                    }),
+            )
+            .when_some(self.file.as_ref(), |sec, f| {
+                sec.child(div().text_sm().child(f.name.clone()))
+            })
+            .child(self.param_row(ParamKey::Exposure, cx));
+
+        let tool_section = Self::section("SELECT", cx).child(
+            h_flex()
+                .gap_2()
+                .child(Self::toggle(
+                    "tool-region",
+                    "Region",
+                    self.tool,
+                    Tool::Region,
+                    cx,
+                    |t, v| t.tool = v,
+                ))
+                .child(Self::toggle(
+                    "tool-edge",
+                    "Edge line",
+                    self.tool,
+                    Tool::Edge,
+                    cx,
+                    |t, v| t.tool = v,
+                )),
+        );
+
+        let can_region = has_file && self.roi.is_some();
+        let can_edge = has_file && self.edge.is_some();
+        let estimate_section = Self::section("ESTIMATE PSF", cx)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("est-point")
+                            .label("Measure highlight")
+                            .compact()
+                            .disabled(!can_region)
+                            .tooltip("Measure the PSF from one isolated highlight or star inside the region")
+                            .on_click(cx.listener(|t, _, w, cx| t.run_estimate(EstimateKind::Point, w, cx))),
+                    )
+                    .child(
+                        Button::new("est-edge")
+                            .label("Fit edge")
+                            .compact()
+                            .disabled(!can_edge)
+                            .tooltip("Fit Gaussian and disc PSFs to the straight edge crossed by the edge line")
+                            .on_click(cx.listener(|t, _, w, cx| t.run_estimate(EstimateKind::Edge, w, cx))),
+                    )
+                    .child(
+                        Button::new("est-spec-defocus")
+                            .label("Spectral defocus")
+                            .compact()
+                            .disabled(!can_region)
+                            .on_click(cx.listener(|t, _, w, cx| t.run_estimate(EstimateKind::SpectralDefocus, w, cx))),
+                    )
+                    .child(
+                        Button::new("est-spec-motion")
+                            .label("Spectral motion")
+                            .compact()
+                            .disabled(!can_region)
+                            .on_click(cx.listener(|t, _, w, cx| t.run_estimate(EstimateKind::SpectralMotion, w, cx))),
+                    ),
+            )
+            .child(
+                Button::new("radial")
+                    .label("Radially average measured highlights")
+                    .compact()
+                    .when(self.radial, |b| b.primary())
+                    .on_click(cx.listener(|t, _, _, cx| {
+                        t.radial = !t.radial;
+                        cx.notify();
+                    })),
+            )
+            .children(
+                self.estimate_notes
+                    .iter()
+                    .map(|n| div().text_xs().font_family("Menlo").child(n.clone())),
+            );
+
+        let psf_section = Self::section("PSF", cx)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Self::toggle(
+                        "m-defocus",
+                        "Defocus",
+                        self.model,
+                        Model::Defocus,
+                        cx,
+                        |t, v| t.model = v,
+                    ))
+                    .child(Self::toggle(
+                        "m-gauss",
+                        "Gaussian",
+                        self.model,
+                        Model::Gaussian,
+                        cx,
+                        |t, v| t.model = v,
+                    ))
+                    .child(Self::toggle(
+                        "m-motion",
+                        "Motion",
+                        self.model,
+                        Model::Motion,
+                        cx,
+                        |t, v| t.model = v,
+                    ))
+                    .when(self.measured.is_some(), |row| {
+                        row.child(Self::toggle(
+                            "m-measured",
+                            "Measured",
+                            self.model,
+                            Model::Measured,
+                            cx,
+                            |t, v| t.model = v,
+                        ))
+                    }),
+            )
+            .when(self.model == Model::Defocus, |sec| {
+                sec.child(self.param_row(ParamKey::Radius, cx))
+            })
+            .when(self.model == Model::Gaussian, |sec| {
+                sec.child(self.param_row(ParamKey::Sigma, cx))
+            })
+            .when(self.model == Model::Motion, |sec| {
+                sec.child(self.param_row(ParamKey::Length, cx))
+                    .child(self.param_row(ParamKey::Angle, cx))
+            })
+            .when_some(self.psf_thumb.clone(), |sec, thumb| {
+                sec.child(
+                    div()
+                        .size(px(160.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(rgb(CANVAS))
+                        .child(img(thumb).size_full().object_fit(ObjectFit::Contain)),
+                )
+            });
+
+        let solver_section = Self::section("SOLVER", cx)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(Self::toggle(
+                        "s-wiener",
+                        "Wiener",
+                        self.solver,
+                        Solver::Wiener,
+                        cx,
+                        |t, v| t.solver = v,
+                    ))
+                    .child(Self::toggle(
+                        "s-uwiener",
+                        "Auto Wiener",
+                        self.solver,
+                        Solver::UnsupervisedWiener,
+                        cx,
+                        |t, v| t.solver = v,
+                    ))
+                    .child(Self::toggle(
+                        "s-rl",
+                        "Richardson-Lucy",
+                        self.solver,
+                        Solver::RichardsonLucy,
+                        cx,
+                        |t, v| t.solver = v,
+                    ))
+                    .child(Self::toggle(
+                        "s-rltv",
+                        "RL-TV",
+                        self.solver,
+                        Solver::RichardsonLucyTv,
+                        cx,
+                        |t, v| t.solver = v,
+                    )),
+            )
+            .when(self.solver == Solver::Wiener, |sec| {
+                sec.child(self.param_row(ParamKey::Nsr, cx))
+            })
+            .when(
+                matches!(self.solver, Solver::RichardsonLucy | Solver::RichardsonLucyTv),
+                |sec| sec.child(self.param_row(ParamKey::Iterations, cx)),
+            )
+            .when_some(spatial_warning, |sec, warning| {
+                sec.child(div().text_xs().text_color(cx.theme().danger).child(warning))
+            });
+
+        let preview_image = if self.show_before {
+            self.before.clone()
+        } else {
+            self.after.clone()
+        };
+        let preview_section = Self::section("PREVIEW", cx)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("show-after")
+                            .label("After")
+                            .compact()
+                            .when(!self.show_before, |b| b.primary())
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.show_before = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("show-before")
+                            .label("Before")
+                            .compact()
+                            .when(self.show_before, |b| b.primary())
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.show_before = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(380.))
+                    .bg(rgb(CANVAS))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .when_some(preview_image, |d, image| {
+                        d.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    })
+                    .when(self.roi.is_none(), |d| {
+                        d.flex()
+                            .items_center()
+                            .justify_center()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Drag a region on the image")
+                    }),
+            );
+
+        div().id("controls").size_full().overflow_y_scrollbar().p_4().child(
+            v_flex()
+                .gap_2()
+                .child(file_section)
+                .child(tool_section)
+                .child(estimate_section)
+                .child(psf_section)
+                .child(solver_section)
+                .child(preview_section),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EstimateKind {
+    Point,
+    Edge,
+    SpectralDefocus,
+    SpectralMotion,
+}
+
+fn estimate(
+    kind: EstimateKind,
+    image: &LinearImage,
+    roi: Option<Region>,
+    edge_line: Option<((f32, f32), (f32, f32))>,
+    radial: bool,
+) -> anyhow::Result<Estimate> {
+    let roi = || roi.ok_or_else(|| anyhow::anyhow!("drag a region first"));
+    Ok(match kind {
+        EstimateKind::Point => {
+            let (lum, local, _) = DecoApp::luminance_around(image, roi()?, 0);
+            let options = point::PointOptions {
+                radial_average: radial,
+                ..Default::default()
+            };
+            point::measure(&lum, local, &options)?.2
+        }
+        EstimateKind::Edge => {
+            let (a, b) = edge_line.ok_or_else(|| anyhow::anyhow!("draw an edge line first"))?;
+            let (h, w) = image.dim();
+            let bounds = region_between(a, b)
+                .unwrap_or(Region {
+                    x: a.0 as usize,
+                    y: a.1 as usize,
+                    width: 8,
+                    height: 8,
+                })
+                .clamped_to(h, w)
+                .ok_or_else(|| anyhow::anyhow!("edge line is outside the image"))?;
+            let margin = EDGE_HALF_WIDTH as usize + 4;
+            let (lum, _, context) = DecoApp::luminance_around(image, bounds, margin);
+            let shift = |p: (f32, f32)| (p.0 - context.x as f32, p.1 - context.y as f32);
+            let line = EdgeLine {
+                from: shift(a),
+                to: shift(b),
+                half_width: EDGE_HALF_WIDTH,
+            };
+            edge::estimate(&lum, &line)?.1
+        }
+        EstimateKind::SpectralDefocus => {
+            let (lum, local, _) = DecoApp::luminance_around(image, roi()?, 0);
+            spectral::estimate_defocus(&lum, local)?
+        }
+        EstimateKind::SpectralMotion => {
+            let (lum, local, _) = DecoApp::luminance_around(image, roi()?, 0);
+            spectral::estimate_motion(&lum, local)?
+        }
+    })
+}
+
+impl Render for DecoApp {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = self.status.clone();
+        let theme = cx.theme();
+        let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        v_flex()
+            .size_full()
+            .bg(bg)
+            .child(
+                h_resizable("main")
+                    .child(resizable_panel().child(self.render_viewer(cx)))
+                    .child(resizable_panel().size(px(440.)).child(self.render_controls(cx))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(border)
+                    .text_xs()
+                    .text_color(muted)
+                    .child(status),
+            )
+    }
+}

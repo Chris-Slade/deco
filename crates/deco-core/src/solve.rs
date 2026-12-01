@@ -351,6 +351,37 @@ pub fn deconvolve(
     })
 }
 
+/// Deconvolves only `region` (sensor coordinates), feeding the solver enough
+/// surrounding context that the region's borders are unaffected. Returns the
+/// restored region.
+pub fn deconvolve_region(
+    image: &LinearImage,
+    region: Region,
+    kernel: &Kernel2D,
+    options: &SolveOptions,
+    control: &Control,
+) -> Result<LinearImage, SolveError> {
+    let (h, w) = image.dim();
+    let (kh, kw) = kernel.dims();
+    let context = region.expanded(2 * kh.max(kw), h, w);
+    let restored = deconvolve(&image.crop(context), kernel, options, control)?;
+    Ok(restored.crop(Region {
+        x: region.x - context.x,
+        y: region.y - context.y,
+        ..region
+    }))
+}
+
+/// Rough wall-clock estimate in seconds for spatially convolving solvers, which
+/// are the ones whose cost grows with the PSF area; `None` for FFT solvers.
+pub fn estimated_seconds(algorithm: &Algorithm, pixels: usize, kernel: (usize, usize)) -> Option<f64> {
+    const MULTIPLY_ADDS_PER_SECOND_PER_CORE: f64 = 0.3e9;
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+    algorithm
+        .spatial_cost(pixels, kernel)
+        .map(|cost| cost / (MULTIPLY_ADDS_PER_SECOND_PER_CORE * cores))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

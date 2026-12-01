@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/deco-raw", "crates/deco-core", "crates/deco-cli"]
+members = ["crates/deco-raw", "crates/deco-core", "crates/deco-cli", "crates/deco-gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,5 +23,8 @@ rustfft = "6.4"
 [profile.dev]
 opt-level = 1
 
+# gpui-pre 0.3.15 compiles its inspector-reflection macro whenever debug
+# assertions are on, and that code calls the unstable `str::trim_prefix`.
 [profile.dev.package."*"]
 opt-level = 3
+debug-assertions = false

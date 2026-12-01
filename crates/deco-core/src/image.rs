@@ -33,6 +33,51 @@ pub enum Orientation {
 }
 
 impl Orientation {
+    /// Whether display width and height are swapped relative to the sensor.
+    pub fn swaps_axes(self) -> bool {
+        matches!(
+            self,
+            Self::Transpose | Self::Rotate90 | Self::Transverse | Self::Rotate270
+        )
+    }
+
+    /// Display size for a sensor of `(width, height)`.
+    pub fn display_size(self, width: f32, height: f32) -> (f32, f32) {
+        if self.swaps_axes() {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
+
+    /// Maps a point on the upright display image to sensor coordinates; both
+    /// are continuous pixel coordinates with (0, 0) at the top-left corner.
+    pub fn display_to_sensor(self, (dx, dy): (f32, f32), width: f32, height: f32) -> (f32, f32) {
+        match self {
+            Self::Normal => (dx, dy),
+            Self::HorizontalFlip => (width - dx, dy),
+            Self::Rotate180 => (width - dx, height - dy),
+            Self::VerticalFlip => (dx, height - dy),
+            Self::Transpose => (dy, dx),
+            Self::Rotate90 => (dy, height - dx),
+            Self::Transverse => (width - dy, height - dx),
+            Self::Rotate270 => (width - dy, dx),
+        }
+    }
+
+    pub fn sensor_to_display(self, (sx, sy): (f32, f32), width: f32, height: f32) -> (f32, f32) {
+        match self {
+            Self::Normal => (sx, sy),
+            Self::HorizontalFlip => (width - sx, sy),
+            Self::Rotate180 => (width - sx, height - sy),
+            Self::VerticalFlip => (sx, height - sy),
+            Self::Transpose => (sy, sx),
+            Self::Rotate90 => (height - sy, sx),
+            Self::Transverse => (height - sy, width - sx),
+            Self::Rotate270 => (sy, width - sx),
+        }
+    }
+
     pub fn from_exif(value: u16) -> Self {
         match value {
             2 => Self::HorizontalFlip,
@@ -141,5 +186,47 @@ impl LinearImage {
             out.scaled_add(weight, plane);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::develop::orient;
+
+    const ALL: [Orientation; 8] = [
+        Orientation::Normal,
+        Orientation::HorizontalFlip,
+        Orientation::Rotate180,
+        Orientation::VerticalFlip,
+        Orientation::Transpose,
+        Orientation::Rotate90,
+        Orientation::Transverse,
+        Orientation::Rotate270,
+    ];
+
+    #[test]
+    fn coordinate_mapping_matches_rendered_orientation() {
+        let (w, h) = (5u32, 3u32);
+        let sensor = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8, y as u8, 0]));
+        for orientation in ALL {
+            let display = orient(sensor.clone(), orientation);
+            let (dw, dh) = orientation.display_size(w as f32, h as f32);
+            assert_eq!(
+                (display.width() as f32, display.height() as f32),
+                (dw, dh),
+                "{orientation:?}"
+            );
+            for (dx, dy, px) in display.enumerate_pixels() {
+                let (sx, sy) = orientation.display_to_sensor((dx as f32 + 0.5, dy as f32 + 0.5), w as f32, h as f32);
+                assert_eq!(
+                    (sx.floor() as u8, sy.floor() as u8),
+                    (px[0], px[1]),
+                    "{orientation:?} at {dx},{dy}"
+                );
+                let back = orientation.sensor_to_display((sx, sy), w as f32, h as f32);
+                assert!((back.0 - (dx as f32 + 0.5)).abs() < 1e-4 && (back.1 - (dy as f32 + 0.5)).abs() < 1e-4);
+            }
+        }
     }
 }

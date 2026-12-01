@@ -8,7 +8,10 @@ use deco_core::estimate::{
     edge::{self, EdgeLine},
     point, spectral,
 };
-use deco_core::{Algorithm, Control, DngOptions, LinearImage, PsfSpec, RawFile, Region, SolveOptions, deconvolve};
+use deco_core::{
+    Algorithm, Control, DngOptions, LinearImage, PsfSpec, RawFile, Region, SolveOptions, deconvolve, deconvolve_region,
+    estimated_seconds,
+};
 
 #[derive(Parser)]
 #[command(name = "deco", version, about = "Estimate blur and deconvolve RAW photos")]
@@ -303,7 +306,7 @@ fn apply(args: ApplyArgs) -> Result<()> {
     let spec = args.psf.spec()?;
     let kernel = spec.kernel()?;
     let raw = open(&args.input)?;
-    let mut image = raw.demosaic()?;
+    let image = raw.demosaic()?;
     let (h, w) = image.dim();
     let (kh, kw) = kernel.dims();
     eprintln!("PSF: {spec} ({kw}x{kh}); algorithm: {:?}", args.algorithm());
@@ -312,27 +315,23 @@ fn apply(args: ApplyArgs) -> Result<()> {
         .region
         .map(|r| r.clamped_to(h, w).context("region lies outside the image"))
         .transpose()?;
-    let context = region.map(|r| r.expanded(2 * kh.max(kw), h, w));
-    if let Some(context) = context {
-        image = image.crop(context);
-    }
 
     let algorithm = args.algorithm();
-    let (ih, iw) = image.dim();
-    if let Some(cost) = algorithm.spatial_cost(ih * iw, (kh, kw)) {
-        const MULTIPLY_ADDS_PER_SECOND: f64 = 0.3e9;
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
-        let seconds = cost / (MULTIPLY_ADDS_PER_SECOND * cores);
-        if seconds > 60.0 {
-            eprintln!(
-                "warning: {} with a {kw}x{kh} PSF on {iw}x{ih} pixels convolves spatially and may take ~{:.0} min; \
-                 consider --algorithm wiener or a smaller --region",
-                args.algorithm
-                    .to_possible_value()
-                    .map_or_else(String::new, |v| v.get_name().to_string()),
-                seconds / 60.0
-            );
-        }
+    let pixels = region.map_or(h * w, |r| {
+        let context = r.expanded(2 * kh.max(kw), h, w);
+        context.width * context.height
+    });
+    if let Some(seconds) = estimated_seconds(&algorithm, pixels, (kh, kw))
+        && seconds > 60.0
+    {
+        eprintln!(
+            "warning: {} with a {kw}x{kh} PSF convolves spatially and may take ~{:.0} min; \
+             consider --algorithm wiener or a smaller --region",
+            args.algorithm
+                .to_possible_value()
+                .map_or_else(String::new, |v| v.get_name().to_string()),
+            seconds / 60.0
+        );
     }
     let options = SolveOptions {
         algorithm,
@@ -341,18 +340,12 @@ fn apply(args: ApplyArgs) -> Result<()> {
     };
     let control = Control::default();
     let started = Instant::now();
-    let mut result = run_with_progress("deconvolving", &control, || {
-        deconvolve(&image, &kernel, &options, &control)
+    let result = run_with_progress("deconvolving", &control, || match region {
+        Some(region) => deconvolve_region(&image, region, &kernel, &options, &control),
+        None => deconvolve(&image, &kernel, &options, &control),
     })?;
     eprintln!("deconvolved in {:.2?}", started.elapsed());
 
-    if let (Some(region), Some(context)) = (region, context) {
-        result = result.crop(Region {
-            x: region.x - context.x,
-            y: region.y - context.y,
-            ..region
-        });
-    }
     if let Some(preview) = &args.preview {
         let options = RenderOptions {
             exposure_ev: args.exposure,

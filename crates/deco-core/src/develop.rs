@@ -64,7 +64,7 @@ fn mat_inverse(m: &[f32; 9]) -> Option<[f32; 9]> {
 /// Camera-RGB (white balanced) to linear sRGB, rows normalized so white maps to white.
 pub fn camera_to_srgb(color: &CameraColor) -> [f32; 9] {
     let mut cam_from_srgb = mat_mul(&color.xyz_to_cam, &SRGB_TO_XYZ);
-    for row in cam_from_srgb.chunks_exact_mut(3) {
+    for row in cam_from_srgb.as_chunks_mut::<3>().0 {
         let sum: f32 = row.iter().sum();
         if sum.abs() > f32::EPSILON {
             row.iter_mut().for_each(|v| *v /= sum);
@@ -101,6 +101,18 @@ fn downsample_box(plane: &Array2<f32>, factor: usize) -> Array2<f32> {
             }
         });
     out
+}
+
+/// Box-downsamples `image` by an integer factor so its longest edge is at most
+/// `max_edge`; useful to cache once when the same image is rendered repeatedly.
+pub fn downsample(image: &LinearImage, max_edge: usize) -> LinearImage {
+    let (h, w) = image.dim();
+    let factor = h.max(w).div_ceil(max_edge.max(1));
+    LinearImage {
+        planes: std::array::from_fn(|c| downsample_box(&image.planes[c], factor)),
+        color: image.color.clone(),
+        orientation: image.orientation,
+    }
 }
 
 pub fn render_srgb(image: &LinearImage, options: &RenderOptions) -> RgbImage {
