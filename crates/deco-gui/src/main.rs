@@ -19,7 +19,7 @@ use gpui_kit::*;
 const LOCALE: &str = "en-US";
 
 fn main() {
-    gpui_kit::application().run(|cx| {
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
         use gpui_kit::component as gpui_component;
         rust_i18n::extend!(gpui_component);
         gpui_kit::init(cx);

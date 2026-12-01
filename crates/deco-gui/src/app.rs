@@ -17,6 +17,7 @@ use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::SliderEvent;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -121,6 +122,7 @@ pub struct DecoApp {
     /// Fraction of the preview width showing the "before" image.
     split: f32,
     split_dragging: bool,
+    previewing: bool,
     compare_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     preview_task: Option<Task<()>>,
     preview_control: Option<Arc<Control>>,
@@ -251,6 +253,7 @@ impl DecoApp {
             psf_thumb: None,
             split: 0.5,
             split_dragging: false,
+            previewing: false,
             compare_bounds: Rc::new(Cell::new(None)),
             preview_task: None,
             preview_control: None,
@@ -415,6 +418,7 @@ impl DecoApp {
                         this.roi = None;
                         this.edge = None;
                         this.preview_linear = None;
+                        this.previewing = false;
                         Self::replace_image(&mut this.before, None, cx);
                         Self::replace_image(&mut this.after, None, cx);
                     }
@@ -471,6 +475,7 @@ impl DecoApp {
         }
         let (Some(file), Some(roi), Some(spec)) = (&self.file, self.roi, self.current_spec(cx)) else {
             self.preview_task = None;
+            self.previewing = false;
             return;
         };
         let image = file.image.clone();
@@ -479,6 +484,7 @@ impl DecoApp {
         let control = Arc::new(Control::default());
         self.preview_control = Some(control.clone());
         self.status = tr!("status.previewing");
+        self.previewing = true;
 
         self.preview_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(150)).await;
@@ -500,6 +506,7 @@ impl DecoApp {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((linear, before, after, (kh, kw))) => {
+                        this.previewing = false;
                         this.preview_linear = Some(linear);
                         Self::replace_image(&mut this.before, Some(render_image(&before)), cx);
                         Self::replace_image(&mut this.after, Some(render_image(&after)), cx);
@@ -513,7 +520,10 @@ impl DecoApp {
                         );
                     }
                     Err(err) if err.to_string() == "canceled" => {}
-                    Err(err) => this.status = tr!("status.preview_failed", error = format!("{err:#}")),
+                    Err(err) => {
+                        this.previewing = false;
+                        this.status = tr!("status.preview_failed", error = format!("{err:#}"));
+                    }
                 }
                 cx.notify();
             });
@@ -780,6 +790,7 @@ impl DecoApp {
 
     fn clear_region(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.drag = None;
+        self.previewing = false;
         if self.roi.take().is_some() {
             self.preview_task = None;
             if let Some(control) = self.preview_control.take() {
@@ -1205,6 +1216,30 @@ impl DecoApp {
                         )
                         .child(caption(tr!("preview.before")).left_1())
                         .child(caption(tr!("preview.after")).right_1())
+                })
+                .when(self.previewing, |pane| {
+                    pane.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(rgba(0x0000_00b3))
+                                    .text_sm()
+                                    .text_color(rgb(0xe2e2e2))
+                                    .child(Spinner::new().color(accent))
+                                    .child(tr!("preview.processing")),
+                            ),
+                    )
                 })
                 .when(self.roi.is_none(), |d| {
                     d.flex()

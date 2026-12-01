@@ -146,6 +146,8 @@ preview:
     en-US: Before
   after:
     en-US: After
+  processing:
+    en-US: Processing…
   empty:
     en-US: Drag a region on the image
 
