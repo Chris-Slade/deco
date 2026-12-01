@@ -120,6 +120,19 @@ psf:
   thumbnail:
     tooltip:
       en-US: The current blur kernel, scaled so its brightest point is white.
+  describe:
+    gaussian:
+      en-US: Gaussian blur, σ %{sigma} px
+    oriented_gaussian:
+      en-US: Oriented Gaussian blur, σ %{major} × %{minor} px at %{angle}°
+    defocus:
+      en-US: Defocus disc, radius %{radius} px
+    motion:
+      en-US: Linear motion, %{length} px at %{angle}°
+    kernel_file:
+      en-US: Kernel image %{path}
+    measured:
+      en-US: Measured kernel, %{width}×%{height} px
 
 solver:
   wiener:

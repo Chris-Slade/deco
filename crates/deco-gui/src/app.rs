@@ -331,15 +331,32 @@ impl DecoApp {
             .map_or(Orientation::Normal, |f| f.raw.info.orientation)
     }
 
-    /// Estimators and the solver work in sensor coordinates; motion angles are
-    /// shown relative to the upright image instead.
-    fn spec_for_display(&self, spec: &PsfSpec) -> PsfSpec {
-        match *spec {
-            PsfSpec::Motion { length, angle_deg } => PsfSpec::Motion {
-                length,
-                angle_deg: self.orientation().sensor_angle_to_display(angle_deg),
-            },
-            ref other => other.clone(),
+    /// Localized description of a PSF. Estimators work in sensor coordinates;
+    /// angles are shown relative to the upright image.
+    fn describe_psf(&self, spec: &PsfSpec) -> SharedString {
+        let angle = |degrees: f32| format!("{:.1}", self.orientation().sensor_angle_to_display(degrees));
+        match spec {
+            PsfSpec::Gaussian { sigma } => tr!("psf.describe.gaussian", sigma = format!("{sigma:.2}")),
+            PsfSpec::OrientedGaussian {
+                sigma_major,
+                sigma_minor,
+                angle_deg,
+            } => tr!(
+                "psf.describe.oriented_gaussian",
+                major = format!("{sigma_major:.2}"),
+                minor = format!("{sigma_minor:.2}"),
+                angle = angle(*angle_deg)
+            ),
+            PsfSpec::Defocus { radius } => tr!("psf.describe.defocus", radius = format!("{radius:.2}")),
+            PsfSpec::Motion { length, angle_deg } => tr!(
+                "psf.describe.motion",
+                length = format!("{length:.1}"),
+                angle = angle(*angle_deg)
+            ),
+            PsfSpec::Kernel { path } => tr!("psf.describe.kernel_file", path = path.display()),
+            PsfSpec::Samples { width, height, .. } => {
+                tr!("psf.describe.measured", width = width, height = height)
+            }
         }
     }
 
@@ -637,13 +654,13 @@ impl DecoApp {
                 if i == 0 {
                     tr!(
                         "estimate.best_candidate",
-                        psf = self.spec_for_display(&c.spec),
+                        psf = self.describe_psf(&c.spec),
                         residual = residual
                     )
                 } else {
                     tr!(
                         "estimate.other_candidate",
-                        psf = self.spec_for_display(&c.spec),
+                        psf = self.describe_psf(&c.spec),
                         residual = residual
                     )
                 }
@@ -651,7 +668,7 @@ impl DecoApp {
             .chain(estimate.notes.iter().map(|n| SharedString::from(n.clone())))
             .collect();
         let Some(best) = estimate.best().cloned() else { return };
-        self.status = tr!("status.estimated", psf = self.spec_for_display(&best));
+        self.status = tr!("status.estimated", psf = self.describe_psf(&best));
         match best {
             PsfSpec::Defocus { radius } => {
                 self.model = Model::Defocus;
