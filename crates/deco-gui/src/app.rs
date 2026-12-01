@@ -9,8 +9,8 @@ use deco_core::estimate::edge::{self, EdgeLine};
 use deco_core::estimate::{Estimate, point, spectral};
 use deco_core::psf_spec::kernel_to_image;
 use deco_core::{
-    Algorithm, Control, DngOptions, LinearImage, PsfSpec, RawFile, Region, SolveOptions, deconvolve, deconvolve_region,
-    estimated_seconds,
+    Algorithm, Control, DngOptions, LinearImage, Orientation, PsfSpec, RawFile, Region, SolveOptions, deconvolve,
+    deconvolve_region, estimated_seconds,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputEvent;
@@ -284,6 +284,24 @@ impl DecoApp {
         }
     }
 
+    fn orientation(&self) -> Orientation {
+        self.file
+            .as_ref()
+            .map_or(Orientation::Normal, |f| f.raw.info.orientation)
+    }
+
+    /// Estimators and the solver work in sensor coordinates; motion angles are
+    /// shown relative to the upright image instead.
+    fn spec_for_display(&self, spec: &PsfSpec) -> PsfSpec {
+        match *spec {
+            PsfSpec::Motion { length, angle_deg } => PsfSpec::Motion {
+                length,
+                angle_deg: self.orientation().sensor_angle_to_display(angle_deg),
+            },
+            ref other => other.clone(),
+        }
+    }
+
     fn current_spec(&self, cx: &App) -> Option<PsfSpec> {
         Some(match self.model {
             Model::Defocus => PsfSpec::Defocus {
@@ -294,7 +312,9 @@ impl DecoApp {
             },
             Model::Motion => PsfSpec::Motion {
                 length: self.value(ParamKey::Length, cx),
-                angle_deg: self.value(ParamKey::Angle, cx),
+                angle_deg: self
+                    .orientation()
+                    .display_angle_to_sensor(self.value(ParamKey::Angle, cx)),
             },
             Model::Measured => self.measured.clone()?,
         })
@@ -562,15 +582,23 @@ impl DecoApp {
             .map(|(i, c)| {
                 let residual = format!("{:.3}", c.residual);
                 if i == 0 {
-                    tr!("estimate.best_candidate", psf = c.spec, residual = residual)
+                    tr!(
+                        "estimate.best_candidate",
+                        psf = self.spec_for_display(&c.spec),
+                        residual = residual
+                    )
                 } else {
-                    tr!("estimate.other_candidate", psf = c.spec, residual = residual)
+                    tr!(
+                        "estimate.other_candidate",
+                        psf = self.spec_for_display(&c.spec),
+                        residual = residual
+                    )
                 }
             })
             .chain(estimate.notes.iter().map(|n| SharedString::from(n.clone())))
             .collect();
         let Some(best) = estimate.best().cloned() else { return };
-        self.status = tr!("status.estimated", psf = best);
+        self.status = tr!("status.estimated", psf = self.spec_for_display(&best));
         match best {
             PsfSpec::Defocus { radius } => {
                 self.model = Model::Defocus;
@@ -583,7 +611,8 @@ impl DecoApp {
             PsfSpec::Motion { length, angle_deg } => {
                 self.model = Model::Motion;
                 self.set_param(ParamKey::Length, length, window, cx);
-                self.set_param(ParamKey::Angle, angle_deg, window, cx);
+                let display_angle = self.orientation().sensor_angle_to_display(angle_deg);
+                self.set_param(ParamKey::Angle, display_angle, window, cx);
             }
             spec @ (PsfSpec::Samples { .. } | PsfSpec::Kernel { .. } | PsfSpec::OrientedGaussian { .. }) => {
                 self.model = Model::Measured;

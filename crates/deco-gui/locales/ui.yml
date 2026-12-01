@@ -177,7 +177,7 @@ param:
     label:
       en-US: Angle
     tooltip:
-      en-US: Direction of the motion, in degrees clockwise from horizontal on the unrotated sensor image. 0° and 180° are the same.
+      en-US: Direction of the motion, in degrees clockwise from horizontal as the image is shown. 0° and 180° are the same.
   nsr:
     label:
       en-US: Noise-to-signal
