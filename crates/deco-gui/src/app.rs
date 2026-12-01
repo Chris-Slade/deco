@@ -20,7 +20,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::SliderEvent;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -115,6 +115,7 @@ impl Params {
 }
 
 pub struct DecoApp {
+    icon: Arc<Image>,
     file: Option<Loaded>,
     status: SharedString,
     estimate_notes: Vec<SharedString>,
@@ -259,6 +260,7 @@ impl DecoApp {
         }
 
         let mut app = Self {
+            icon: crate::icon::app_icon(cx.theme().foreground),
             file: None,
             status: tr!("status.start"),
             estimate_notes: Vec::new(),
@@ -1559,6 +1561,15 @@ impl Render for DecoApp {
         v_flex()
             .size_full()
             .bg(bg)
+            .child(
+                TitleBar::new().child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(img(self.icon.clone()).size(px(16.)))
+                        .child(div().text_sm().child(tr!("window.title"))),
+                ),
+            )
             .child(
                 // The panel group sizes itself to 100% of its parent; this
                 // wrapper's parent height excludes the status bar.

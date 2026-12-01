@@ -10,11 +10,13 @@ macro_rules! tr {
 
 mod app;
 mod compare;
+mod icon;
 mod messages;
 mod params;
 mod theme;
 mod viewer;
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 const LOCALE: &str = "en-US";
@@ -31,9 +33,9 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some(tr!("window.title")),
-                ..Default::default()
+                ..TitleBar::title_bar_options()
             }),
-            ..Default::default()
+            ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::DecoApp::new(window, cx)))
             .expect("failed to open window");
