@@ -11,6 +11,10 @@ dialog:
 viewer:
   empty:
     en-US: No image loaded
+  zoom_fit:
+    en-US: Fit
+  zoom_percent:
+    en-US: "%{percent}%"
 
 section:
   file:

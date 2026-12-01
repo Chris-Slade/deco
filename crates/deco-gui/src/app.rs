@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 use crate::compare;
 use crate::params::{Param, ParamKey, ParamSpec, fixed, scientific, signed};
-use crate::viewer::{ViewGeometry, paint_line, region_between, render_image};
+use crate::viewer::{MAX_ZOOM, View, ViewGeometry, paint_line, region_between, render_image};
 
 const OVERVIEW_EDGE: usize = 2400;
 const PREVIEW_EDGE: usize = 900;
@@ -52,6 +52,21 @@ enum Solver {
     Wiener,
     RichardsonLucy,
     RichardsonLucyTv,
+}
+
+/// Sharp render of the visible part of the image, drawn over the overview when
+/// zoomed in beyond the overview's resolution.
+struct Detail {
+    image: Arc<RenderImage>,
+    /// Upright-image rectangle the render covers: (x, y, width, height).
+    rect: (f32, f32, f32, f32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DetailKey {
+    rect: (i32, i32, i32, i32),
+    max_edge: u32,
+    exposure: u32,
 }
 
 struct Loaded {
@@ -123,6 +138,12 @@ pub struct DecoApp {
     split: f32,
     split_dragging: bool,
     previewing: bool,
+    view: View,
+    /// Pointer position and view center when a middle-button pan started.
+    pan: Option<(Point<Pixels>, (f32, f32))>,
+    detail: Option<Detail>,
+    detail_key: Option<DetailKey>,
+    detail_task: Option<Task<()>>,
     /// Let Wiener estimate its own noise-to-signal ratio.
     auto_nsr: bool,
     /// Estimated ratio from the last auto-Wiener preview, shown on the next render.
@@ -258,6 +279,11 @@ impl DecoApp {
             split: 0.5,
             split_dragging: false,
             previewing: false,
+            view: View::default(),
+            pan: None,
+            detail: None,
+            detail_key: None,
+            detail_task: None,
             auto_nsr: false,
             pending_nsr: None,
             compare_bounds: Rc::new(Cell::new(None)),
@@ -425,6 +451,8 @@ impl DecoApp {
                         this.edge = None;
                         this.preview_linear = None;
                         this.previewing = false;
+                        this.view = View::default();
+                        this.reset_detail(cx);
                         Self::replace_image(&mut this.before, None, cx);
                         Self::replace_image(&mut this.after, None, cx);
                     }
@@ -751,7 +779,57 @@ impl DecoApp {
         }
     }
 
+    fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(g) = self.geometry.get() else { return };
+        let dy = f32::from(event.delta.pixel_delta(px(20.)).y);
+        if dy == 0.0 {
+            return;
+        }
+        let scale_factor = window.scale_factor();
+        let fit = g.fit_scale() * scale_factor;
+        let current = g.scale * scale_factor;
+        let target = (current * (dy * 0.004).exp()).clamp(fit, MAX_ZOOM.max(fit));
+        self.view = if target <= fit * 1.001 {
+            View::default()
+        } else {
+            // Keep the image point under the pointer fixed while zooming.
+            let anchor = g.screen_to_display(event.position);
+            let mid = g.bounds.center();
+            let new_scale = target / scale_factor;
+            View {
+                zoom: Some(target),
+                center: (
+                    anchor.0 - f32::from(event.position.x - mid.x) / new_scale,
+                    anchor.1 - f32::from(event.position.y - mid.y) / new_scale,
+                ),
+            }
+        };
+        cx.notify();
+    }
+
+    fn start_pan(&mut self, event: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        if self.view.zoom.is_some()
+            && let Some(g) = self.geometry.get()
+        {
+            self.pan = Some((event.position, g.center));
+        }
+    }
+
+    fn end_pan(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.pan = None;
+    }
+
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let (Some((start, center)), Some(g), Some(MouseButton::Middle)) =
+            (self.pan, self.geometry.get(), event.pressed_button)
+        {
+            self.view.center = (
+                center.0 - f32::from(event.position.x - start.x) / g.scale,
+                center.1 - f32::from(event.position.y - start.y) / g.scale,
+            );
+            cx.notify();
+            return;
+        }
         if let (Some((start, _)), Some(geometry), Some(MouseButton::Left)) =
             (self.drag, self.geometry.get(), event.pressed_button)
         {
@@ -822,7 +900,79 @@ impl DecoApp {
         self.split_dragging = false;
     }
 
-    fn render_viewer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn reset_detail(&mut self, cx: &mut App) {
+        self.detail_task = None;
+        self.detail_key = None;
+        if let Some(old) = self.detail.take() {
+            cx.drop_image(old.image, None);
+        }
+    }
+
+    /// Requests a sharp render of the visible area when the view is zoomed in
+    /// past what the overview can resolve; the overview stays as a placeholder.
+    fn update_detail(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (Some(file), Some(g)) = (&self.file, self.geometry.get()) else {
+            return;
+        };
+        let device_scale = g.scale * window.scale_factor();
+        let (dw, dh) = g.display_size();
+        let overview_density = file.overview.size(0).width.0 as f32 / dw;
+        if self.view.zoom.is_none() || device_scale <= overview_density * 1.05 {
+            if self.detail_key.is_some() {
+                self.reset_detail(cx);
+            }
+            return;
+        }
+
+        const SNAP: f32 = 64.0;
+        let (x, y, w, h) = g.visible_display_rect();
+        let (pad_x, pad_y) = (w * 0.1, h * 0.1);
+        let x0 = ((x - pad_x) / SNAP).floor().max(0.0) * SNAP;
+        let y0 = ((y - pad_y) / SNAP).floor().max(0.0) * SNAP;
+        let x1 = (((x + w + pad_x) / SNAP).ceil() * SNAP).min(dw);
+        let y1 = (((y + h + pad_y) / SNAP).ceil() * SNAP).min(dh);
+        let rect = (x0, y0, x1 - x0, y1 - y0);
+        let max_edge = (((rect.2.max(rect.3) * device_scale) / SNAP).ceil() * SNAP).clamp(SNAP, 4096.0) as u32;
+        let exposure = self.value(ParamKey::Exposure, cx);
+        let key = DetailKey {
+            rect: (x0 as i32, y0 as i32, x1 as i32, y1 as i32),
+            max_edge,
+            exposure: exposure.to_bits(),
+        };
+        if self.detail_key == Some(key) {
+            return;
+        }
+        self.detail_key = Some(key);
+
+        let image = file.image.clone();
+        let region = g.display_rect_to_sensor(rect);
+        let options = RenderOptions {
+            exposure_ev: exposure,
+            max_edge: Some(max_edge as usize),
+            apply_orientation: true,
+        };
+        self.detail_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(60)).await;
+            let rgb = cx
+                .background_spawn(async move { render_srgb(&image.crop(region), &options) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.detail_key == Some(key) {
+                    let old = this.detail.replace(Detail {
+                        image: render_image(&rgb),
+                        rect,
+                    });
+                    if let Some(old) = old {
+                        cx.drop_image(old.image, None);
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn render_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.update_detail(window, cx);
         let theme = cx.theme();
         let Some(file) = &self.file else {
             return div()
@@ -838,6 +988,13 @@ impl DecoApp {
         let sensor = (info.width as f32, info.height as f32);
         let orientation = info.orientation;
         let geometry = self.geometry.clone();
+        let view = self.view;
+        let overview = file.overview.clone();
+        let detail = self.detail.as_ref().map(|d| (d.image.clone(), d.rect));
+        let zoom_label = match self.view.zoom {
+            None => tr!("viewer.zoom_fit"),
+            Some(z) => tr!("viewer.zoom_percent", percent = format!("{:.0}", z * 100.0)),
+        };
         let roi = self.roi;
         let edge_line = self.edge;
         let drag = self.drag.map(|d| (self.tool, d));
@@ -855,19 +1012,25 @@ impl DecoApp {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .child(img(file.overview.clone()).size_full().object_fit(ObjectFit::Contain))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::start_pan))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::end_pan))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::end_pan))
+            .on_scroll(cx.listener(Self::on_scroll))
             .child(
                 canvas(
-                    move |bounds, _, _| {
-                        let g = ViewGeometry {
-                            bounds,
-                            sensor,
-                            orientation,
-                        };
+                    move |bounds, window, _| {
+                        let g = ViewGeometry::new(bounds, sensor, orientation, view, window.scale_factor());
                         geometry.set(Some(g));
                         g
                     },
                     move |_, g, window, _| {
+                        let square = Corners::default();
+                        let _ = window.paint_image(g.bounds, g.image_bounds(), square, overview, 0, false);
+                        if let Some((image, (x, y, w, h))) = detail {
+                            let area =
+                                Bounds::from_corners(g.display_to_screen((x, y)), g.display_to_screen((x + w, y + h)));
+                            let _ = window.paint_image(g.bounds, area, square, image, 0, false);
+                        }
                         if let Some(region) = roi {
                             window.paint_quad(outline(g.region_to_screen(region), accent, BorderStyle::Solid));
                         }
@@ -891,6 +1054,19 @@ impl DecoApp {
                 .top_0()
                 .left_0()
                 .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .right_2()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(rgba(0x0000_0099))
+                    .text_xs()
+                    .text_color(rgb(0xe2e2e2))
+                    .child(zoom_label),
             )
             .into_any_element()
     }
@@ -1358,7 +1534,7 @@ impl Render for DecoApp {
                 // wrapper's parent height excludes the status bar.
                 div().flex_1().min_h_0().w_full().child(
                     h_resizable("main")
-                        .child(resizable_panel().child(self.render_viewer(cx)))
+                        .child(resizable_panel().child(self.render_viewer(window, cx)))
                         .child(resizable_panel().size(px(440.)).child(self.render_controls(cx))),
                 ),
             )
