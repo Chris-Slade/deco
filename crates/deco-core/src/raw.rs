@@ -83,7 +83,14 @@ fn candidate_paths() -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
+        // Beside the executable (development builds, Windows installers), then
+        // where app bundles put it: macOS `Contents/Resources`, Linux
+        // `usr/lib/<executable>`.
         paths.push(dir.join(library_file_name()));
+        paths.push(dir.join("../Resources").join(library_file_name()));
+        if let Some(stem) = exe.file_stem() {
+            paths.push(dir.join("../lib").join(stem).join(library_file_name()));
+        }
         paths.push(dir.join("../Frameworks").join(library_file_name()));
         paths.push(dir.join("..").join(library_file_name()));
     }

@@ -17,3 +17,18 @@ ndarray.workspace = true
 futures-lite = "2"
 serde_json = "1"
 rust-i18n = "4.2"
+
+[package.metadata.packager]
+product-name = "Deco"
+identifier = "io.github.chris-slade.deco"
+description = "Estimate blur and deconvolve RAW photos"
+category = "Photography"
+before-packaging-command = "cargo build --release -p deco-gui -p deco-raw"
+icons = ["assets/app-icon/*.png", "assets/app-icon/icon.ico"]
+# The LGPL RAW backend ships as a separate library together with its license
+resources = [
+    "../../target/release/libdeco_raw.dylib",
+    "../../target/release/libdeco_raw.so",
+    "../../target/release/deco_raw.dll",
+    { src = "../deco-raw/LICENSE", target = "licenses/deco-raw-LGPL-2.1.txt" },
+]
