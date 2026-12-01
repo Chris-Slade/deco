@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 use crate::compare;
 use crate::messages::{describe_error, describe_layout, describe_note, elapsed, is_canceled};
-use crate::params::{Param, ParamKey, ParamSpec, fixed, scientific, signed};
+use crate::params::{Param, ParamAction, ParamKey, ParamSpec, WheelStep, fixed, scientific, signed};
 use crate::viewer::{MAX_ZOOM, View, ViewGeometry, paint_line, region_between, render_image};
 
 const OVERVIEW_EDGE: usize = 2400;
@@ -170,6 +170,7 @@ impl DecoApp {
             step,
             default,
             logarithmic: false,
+            wheel: WheelStep::Linear { coarse: 1.0, fine: 0.1 },
             format,
         };
         let pixels = Some("unit.pixels");
@@ -205,6 +206,7 @@ impl DecoApp {
             )),
             nsr: param(ParamSpec {
                 logarithmic: true,
+                wheel: WheelStep::LeadingDigit,
                 ..spec(
                     "param.nsr.label",
                     None,
@@ -213,27 +215,34 @@ impl DecoApp {
                     scientific,
                 )
             }),
-            iterations: param(spec(
-                "param.iterations.label",
-                None,
-                "param.iterations.tooltip",
-                (1.0, 200.0, 1.0, 30.0),
-                fixed(0),
-            )),
-            exposure: param(spec(
-                "param.exposure.label",
-                Some("unit.ev"),
-                "param.exposure.tooltip",
-                (-4.0, 4.0, 0.1, 0.0),
-                signed,
-            )),
+            // Iterations are whole numbers, so Shift doesn't make the step finer.
+            iterations: param(ParamSpec {
+                wheel: WheelStep::Linear { coarse: 1.0, fine: 1.0 },
+                ..spec(
+                    "param.iterations.label",
+                    None,
+                    "param.iterations.tooltip",
+                    (1.0, 200.0, 1.0, 30.0),
+                    fixed(0),
+                )
+            }),
+            exposure: param(ParamSpec {
+                wheel: WheelStep::Linear { coarse: 0.5, fine: 0.1 },
+                ..spec(
+                    "param.exposure.label",
+                    Some("unit.ev"),
+                    "param.exposure.tooltip",
+                    (-4.0, 4.0, 0.1, 0.0),
+                    signed,
+                )
+            }),
         };
         let mut subscriptions = Vec::new();
         for key in Params::ALL {
             let param = params.get(key);
             subscriptions.push(
                 cx.subscribe_in(&param.slider, window, move |this, _, _: &SliderEvent, window, cx| {
-                    this.params.get(key).sync_text(window, cx);
+                    this.params.get(key).show_value(window, cx);
                     this.on_param_changed(key, cx);
                 }),
             );
@@ -315,6 +324,16 @@ impl DecoApp {
     fn reset_param(&mut self, key: ParamKey, window: &mut Window, cx: &mut Context<Self>) {
         let param = self.params.get(key);
         param.set(param.default, window, cx);
+        self.on_param_changed(key, cx);
+    }
+
+    fn step_param(&mut self, key: ParamKey, clicks: i32, fine: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let param = self.params.get(key);
+        let value = param.wheel.apply(param.value(cx), clicks, fine);
+        param
+            .slider
+            .update(cx, |s, cx| s.set_value(value.clamp(param.min, param.max), window, cx));
+        param.show_value(window, cx);
         self.on_param_changed(key, cx);
     }
 
@@ -1127,8 +1146,11 @@ impl DecoApp {
         let entity = cx.entity().downgrade();
         self.params
             .get(key)
-            .render(key, disabled, leading, move |key, window, cx| {
-                let _ = entity.update(cx, |this, cx| this.reset_param(key, window, cx));
+            .render(key, disabled, leading, move |key, action, window, cx| {
+                let _ = entity.update(cx, |this, cx| match action {
+                    ParamAction::Reset => this.reset_param(key, window, cx),
+                    ParamAction::Wheel { clicks, fine } => this.step_param(key, clicks, fine, window, cx),
+                });
             })
     }
 
