@@ -22,6 +22,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::compare;
 use crate::params::{Param, ParamKey, ParamSpec, fixed, scientific, signed};
 use crate::viewer::{ViewGeometry, paint_line, region_between, render_image};
 
@@ -117,7 +118,10 @@ pub struct DecoApp {
     preview_linear: Option<Arc<(LinearImage, LinearImage)>>,
     preview_render_task: Option<Task<()>>,
     psf_thumb: Option<Arc<RenderImage>>,
-    show_before: bool,
+    /// Fraction of the preview width showing the "before" image.
+    split: f32,
+    split_dragging: bool,
+    compare_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     preview_task: Option<Task<()>>,
     preview_control: Option<Arc<Control>>,
     overview_task: Option<Task<()>>,
@@ -245,7 +249,9 @@ impl DecoApp {
             preview_linear: None,
             preview_render_task: None,
             psf_thumb: None,
-            show_before: false,
+            split: 0.5,
+            split_dragging: false,
+            compare_bounds: Rc::new(Cell::new(None)),
             preview_task: None,
             preview_control: None,
             overview_task: None,
@@ -754,6 +760,48 @@ impl DecoApp {
         cx.notify();
     }
 
+    fn move_split(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        if let Some(image) = self.compare_bounds.get() {
+            self.split = compare::split_at(image, x);
+            cx.notify();
+        }
+    }
+
+    fn on_compare_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.click_count == 2 {
+            self.split = 0.5;
+            self.split_dragging = false;
+            cx.notify();
+        } else {
+            self.split_dragging = true;
+            self.move_split(event.position.x, cx);
+        }
+    }
+
+    fn clear_region(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.drag = None;
+        if self.roi.take().is_some() {
+            self.preview_task = None;
+            if let Some(control) = self.preview_control.take() {
+                control.cancel();
+            }
+            self.preview_linear = None;
+            Self::replace_image(&mut self.before, None, cx);
+            Self::replace_image(&mut self.after, None, cx);
+            cx.notify();
+        }
+    }
+
+    fn on_compare_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.split_dragging && event.pressed_button == Some(MouseButton::Left) {
+            self.move_split(event.position.x, cx);
+        }
+    }
+
+    fn on_compare_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.split_dragging = false;
+    }
+
     fn render_viewer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let Some(file) = &self.file else {
@@ -783,6 +831,7 @@ impl DecoApp {
             .bg(rgb(CANVAS))
             .cursor_crosshair()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::clear_region))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1106,57 +1155,66 @@ impl DecoApp {
                 sec.child(div().text_xs().text_color(cx.theme().danger).child(warning))
             });
 
-        let preview_image = if self.show_before {
-            self.before.clone()
-        } else {
-            self.after.clone()
+        let images = self.before.clone().zip(self.after.clone());
+        let accent = cx.theme().primary;
+        let muted = cx.theme().muted_foreground;
+        let caption = |text: SharedString| {
+            div()
+                .absolute()
+                .top_1()
+                .px_1()
+                .rounded_sm()
+                .bg(rgba(0x0000_0099))
+                .text_xs()
+                .text_color(rgb(0xe2e2e2))
+                .child(text)
         };
-        let preview_section = Self::section(tr!("section.preview"), cx)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("show-after")
-                            .label(tr!("preview.after.label"))
-                            .tooltip(tr!("preview.after.tooltip"))
-                            .compact()
-                            .when(!self.show_before, |b| b.primary())
-                            .on_click(cx.listener(|t, _, _, cx| {
-                                t.show_before = false;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("show-before")
-                            .label(tr!("preview.before.label"))
-                            .tooltip(tr!("preview.before.tooltip"))
-                            .compact()
-                            .when(self.show_before, |b| b.primary())
-                            .on_click(cx.listener(|t, _, _, cx| {
-                                t.show_before = true;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .aspect_square()
-                    .bg(rgb(CANVAS))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .when_some(preview_image, |d, image| {
-                        d.child(img(image).size_full().object_fit(ObjectFit::Contain))
-                    })
-                    .when(self.roi.is_none(), |d| {
-                        d.flex()
-                            .items_center()
-                            .justify_center()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(tr!("preview.empty"))
-                    }),
-            );
+        let preview_section = Self::section(tr!("section.preview"), cx).child(
+            div()
+                .id("preview-pane")
+                .relative()
+                .w_full()
+                .aspect_square()
+                .overflow_hidden()
+                .bg(rgb(CANVAS))
+                .border_1()
+                .border_color(cx.theme().border)
+                .when_some(images, |pane, (before, after)| {
+                    let bounds = self.compare_bounds.clone();
+                    let split = self.split;
+                    pane.cursor_ew_resize()
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::on_compare_down))
+                        .on_mouse_move(cx.listener(Self::on_compare_move))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::on_compare_up))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_compare_up))
+                        .child(
+                            canvas(
+                                move |area, _, _| {
+                                    let image = compare::fit(area, &before);
+                                    bounds.set(Some(image));
+                                    (image, before, after)
+                                },
+                                move |_, (image, before, after), window, _| {
+                                    compare::paint(window, image, split, before, after, accent)
+                                },
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        )
+                        .child(caption(tr!("preview.before")).left_1())
+                        .child(caption(tr!("preview.after")).right_1())
+                })
+                .when(self.roi.is_none(), |d| {
+                    d.flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(tr!("preview.empty"))
+                }),
+        );
 
         div().id("controls").size_full().overflow_y_scrollbar().p_4().child(
             v_flex()

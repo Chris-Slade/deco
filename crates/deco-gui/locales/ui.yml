@@ -48,7 +48,7 @@ tool:
     label:
       en-US: Region
     tooltip:
-      en-US: Drag on the image to pick the area used for the live preview and for the highlight and spectral estimates.
+      en-US: Drag on the image to pick the area used for the live preview and for the highlight and spectral estimates. Right-click the image to clear it.
   edge:
     label:
       en-US: Edge line
@@ -142,16 +142,10 @@ solver:
     en-US: "This solver convolves spatially: ~%{seconds}s for this region"
 
 preview:
-  after:
-    label:
-      en-US: After
-    tooltip:
-      en-US: Show the region after deconvolution.
   before:
-    label:
-      en-US: Before
-    tooltip:
-      en-US: Show the region as captured, for comparison.
+    en-US: Before
+  after:
+    en-US: After
   empty:
     en-US: Drag a region on the image
 
