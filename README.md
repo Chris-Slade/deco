@@ -2,6 +2,8 @@
 
 The goal of this project is to provide GUI and CLI frontends for the [deconvolution](https://github.com/pbkx/deconvolution) Rust library.
 
+![Deco Screenshot](screenshots/defocus.png)
+
 # Packaging
 
 [cargo-packager](https://crates.io/crates/cargo-packager) is used to generate platform-specific application bundles.
