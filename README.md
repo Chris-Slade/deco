@@ -31,3 +31,7 @@ Then run
     cargo deny check licenses bans
 
 to check dependencies.
+
+# CI/CD
+
+Workflows are in the standard place under `.github/`. Actions are locked with [gh actions-lock](https://github.com/github/gh-actions-lock/) and linted with [Zizmor](https://docs.zizmor.sh/).
