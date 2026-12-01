@@ -21,10 +21,13 @@ rayon = "1"
 rustfft = "6.4"
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
+debug = "line-tables-only"
 
-# gpui-pre 0.3.15 compiles its inspector-reflection macro whenever debug
-# assertions are on, and that code calls the unstable `str::trim_prefix`.
+[profile.dev.package.deco-core]
+opt-level = 3
+
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 debug-assertions = false
